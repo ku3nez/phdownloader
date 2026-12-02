@@ -12,3 +12,6 @@ _decoded_source.txt
 *transcript*.txt
 consultants_*.txt
 cookies.txt
+
+# Local configuration with secrets
+.env

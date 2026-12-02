@@ -4,9 +4,7 @@ A web application for downloading media and creating transcripts. Flask accepts 
 
 *Provided for informational purposes only, has no commercial interest, all rights belong to their respective owners. The application was created with the help of AI.*
 
-| Base UI version | Sci-Fi UI version |
-| :---: | :---: |
-| <img src="https://github.com/user-attachments/assets/a2adf751-3585-4a11-8cb1-fa8bf2a6dcfb" width="400"> | <img src="https://github.com/user-attachments/assets/c7dcf90c-53ba-49a6-b447-79828ec3478a" width="400"> |
+<img src="https://github.com/user-attachments/assets/a2adf751-3585-4a11-8cb1-fa8bf2a6dcfb" width="700">
 
 ## Features
 
@@ -35,7 +33,7 @@ A web application for downloading media and creating transcripts. Flask accepts 
 
 - **Redis/RQ queues:** the API puts work into separate default-media and transcription queues. RQ workers can run on multiple nodes.
 - **Task isolation:** every task uses its own `${SHARED_STORAGE_ROOT}/tasks/<task-id>` directory, preventing collisions between concurrent requests.
-- **Cancellation and cleanup:** queued/running tasks can be cancelled. Expired completed task directories are removed automatically; active tasks are protected by an `.active` marker.
+- **Cancellation and cleanup:** cancelling a task also removes its job from the queue, and a running job stops at its next cancellation check. Expired task directories are removed automatically; a running task is protected by an `.active` marker, while a marker left without a task record no longer pins its directory forever.
 - **Shared storage:** API and workers use `SHARED_STORAGE_ROOT`; it must point to the same mounted directory on every node that participates in a cluster.
 - **Source-link audit log:** each successful remote media download is appended to `${SHARED_STORAGE_ROOT}/download_links.log`, independent of which worker processed it.
 - **Playlists and series:** a playlist, channel or series link (anything yt-dlp lists as a playlist) shows a grid of its videos; pick all, some (click, Shift+click, or a range like `1-10, 15`) and download them as video, audio or subtitles. Every video is its own job, so several nodes download in parallel; the page shows one bar per video with a download link, plus a ZIP of everything (streamed, no temporary archive). Files are kept for `BATCH_FILE_EXPIRATION_SECONDS` (3 h).
@@ -45,7 +43,7 @@ A web application for downloading media and creating transcripts. Flask accepts 
 - **Abuse protection:** links are accepted only if they are http(s) and point to public addresses; every API/worker process also refuses socket connections to private, loopback and link-local addresses (`url_guard.py`), so the servers' metadata service and local services cannot be reached through a download. `/start` and `/inspect` are rate-limited per client (`RATE_LIMIT_START`, `RATE_LIMIT_INSPECT` per 10 min); a client that submits refused links three times is banned for a day (`BAN_AFTER_REJECTED_LINKS`, `BAN_SECONDS`). Behind the reverse proxies the client address is the right-most `X-Forwarded-For` entry that is not one of our proxies (`TRUSTED_PROXY_NETS`).
 - **Public task view:** `/progress` returns only what the page uses; log lines are cleaned of file paths, server host names and addresses, job ids and tracebacks (`public_view.py`). The full log stays in Redis and the service logs.
 - **Transcription log:** every finished transcription (completed, failed or cancelled) adds one tab-separated line to `${SHARED_STORAGE_ROOT}/transcripts.log`: finish time (UTC), status, task id, nodes, audio length, processing time, engine, language, speakers (count and names found in the text), source link or uploaded file name, result file and error. The line is written once by whichever node ends the task.
-- **Optional Telegram publication:** PornHub video requests can be marked for MTProto publication after download. The message caption is the downloaded title without its extension or quality suffix.
+- **Optional Telegram publication:** any single video link (or a video uploaded from the browser) can be sent through a Telegram user account after download, e.g. to keep a private archive. The message caption is the title without its extension or quality suffix. If the publishing queue has no worker, the publication is marked failed after `TELEGRAM_PUBLICATION_TIMEOUT_SECONDS` so the retained file can expire.
 
 ### Web interface
 
@@ -65,37 +63,50 @@ Browser -> Flask API -> Redis/RQ queues -> one or more RQ workers
                             ${SHARED_STORAGE_ROOT}/download_links.log
 ```
 
-## Installation & Setup
+## Quick start (one server)
 
-1.  **Clone the repository**:
-    ```bash
-    git clone <repository-url>
-    cd phdownloader
-    ```
-2.  **External dependencies**: use Python **3.11 or newer**, FFmpeg, aria2, and Node.js. The deployment script installs them. `aria2` is used for direct HTTP media files; HLS/DASH and YouTube use yt-dlp's native downloader. `curl-cffi` provides browser impersonation.
-3.  **Install Python dependencies**:
-    ```bash
-    python3.11 -m pip install -r requirements.txt
-    ```
-4.  **Run the application**:
-    ```bash
-    python3.11 app.py
-    ```
-    The app will be available at `http://localhost:5008`. For remote jobs, a Redis server and at least one worker are also required.
+A fresh Debian 12+, Ubuntu 22.04+ or AlmaLinux 10/RHEL 10 server with root access is
+enough: 2 CPU cores and 4 GB RAM run it, 4 cores and 8 GB make transcription
+comfortable, and the models plus the download cache need about 20 GB of disk.
 
-5. **Start an RQ worker** in a second terminal:
+```bash
+git clone <repository-url> phdownloader
+cd phdownloader
+sudo ./deploy/setup.sh
+```
 
-    ```bash
-    rq worker phdownloader-default phdownloader-transcript --url "$REDIS_URL"
-    ```
+The script can be re-run safely and does everything a single node needs:
+
+* installs FFmpeg, aria2, Node.js, deno, fail2ban and Redis, and creates a Python 3.11+ virtual environment with all requirements plus the nightly yt-dlp build (a timer keeps yt-dlp fresh, YouTube breaks older versions quickly);
+* creates `.env` from `.env.example`, generates a Redis password and runs a private Redis instance on `127.0.0.1:6380` (`deploy/phdownloader-redis.service`, config in `/etc/redis/phdownloader.conf`);
+* installs and starts `phdownloader-api` (gunicorn on port 5008) and `phdownloader-worker` (default, transcript, PornHub and YouTube queues);
+* finishes with a call to `http://127.0.0.1:5008/health` and prints what is still missing.
+
+Open `http://<server>:5008/`. Models (about 4 GB) are downloaded on first use into the Hugging Face cache; run one short transcription if you want them pre-warmed.
+
+Put nginx or Caddy in front for TLS. The proxy must allow uploads up to `MAX_UPLOAD_BYTES` (1 GiB) and keep `proxy_read_timeout` at 600 s or more.
+
+### Manual run
+
+For development, a checkout plus a reachable Redis is enough:
+
+```bash
+python3 -m venv venv && . venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # set REDIS_URL and SHARED_STORAGE_ROOT
+python app.py             # http://localhost:5008
+rq worker phdownloader-default phdownloader-transcript --url "$REDIS_URL"
+```
+
+Every route but `/health` needs Redis, so start it first. Remote jobs also need at least one worker; `python app.py` is not enough on its own.
 
 ## Configuration
 
-Set configuration values in `.env`. Do not commit that file.
+Configuration lives in `.env`, created from `.env.example` (the file is git-ignored, keep secrets there). Every value below can be overridden; defaults run a single node.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `REDIS_URL` | `redis://127.0.0.1:6379/7` | Redis connection used for tasks and queues. |
+| `REDIS_URL` | `redis://127.0.0.1:6379/7` | Redis connection used for tasks and queues. The deployment script starts a private instance on `127.0.0.1:6380` with a generated password; a cluster points every node at one central Redis. |
 | `SHARED_STORAGE_ROOT` | `downloads` | Shared directory mounted identically on the API and every worker node. |
 | `RQ_DEFAULT_QUEUE_NAME` | `phdownloader-default` | Queue for video and audio downloads. |
 | `RQ_TRANSCRIPT_QUEUE_NAME` | `phdownloader-transcript` | Queue for transcription and distributed chunks. |
@@ -104,7 +115,7 @@ Set configuration values in `.env`. Do not commit that file.
 | `RQ_TELEGRAM_QUEUE_NAME` | `phdownloader-telegram` | Dedicated queue for Telegram publication. Assign it to exactly one node that holds the Telegram account session. |
 | `NODE_DISPLAY_NAME` | hostname | Short node name shown in task logs and in the per-chunk progress bars. |
 | `RQ_WORKER_PROCESSES` | `1` | Worker processes started by the systemd worker unit. |
-| `RQ_WORKER_QUEUES` | `phdownloader-default` | Queues consumed by the systemd worker unit. Include the transcription and PornHub queues only on nodes assigned to those workloads. |
+| `RQ_WORKER_QUEUES` | `phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube` | Queues consumed by the systemd worker unit. Add `phdownloader-telegram` only on the publishing node; drop queue names on nodes that must not take those jobs. |
 | `ASR_FAST_ENGINES` | `gigaam,parakeet` | Non-Whisper engines in use. Remove one (or set empty) to send its languages back to Whisper. |
 | `ASR_GIGAAM_MODEL` | `gigaam-v3-e2e-rnnt` | onnx-asr model used for Russian. |
 | `ASR_PARAKEET_MODEL` | `nemo-parakeet-tdt-0.6b-v3` | onnx-asr model used for English and other Parakeet languages. |
@@ -116,6 +127,7 @@ Set configuration values in `.env`. Do not commit that file.
 | `TRANSCRIPTION_CHUNK_SECONDS` | `600` | Target duration of each FFmpeg audio chunk. |
 | `TASK_STALL_TIMEOUT_SECONDS` | `300` | Marks a running task as failed when its worker has not updated it (progress or heartbeat) within this period, then removes its active marker. |
 | `TASK_QUEUE_TIMEOUT_SECONDS` | `10800` | A task whose job is still waiting in an RQ queue is not considered stalled; it fails only after waiting this long, and its queued jobs are cancelled. |
+| `TELEGRAM_PUBLICATION_TIMEOUT_SECONDS` | `21600` (6 h) | A completed task whose Telegram publication was never picked up from the queue is marked failed after this long, so its file can expire instead of keeping an `.active` marker forever. |
 | `TASK_HEARTBEAT_SECONDS` | `min(60, TASK_STALL_TIMEOUT_SECONDS/4)` | How often a running job refreshes its task, so silent steps (FFmpeg merge, audio splitting) are not mistaken for a dead worker. |
 | `TRANSCRIPTION_CHUNK_RETRIES` | `2` | Extra attempts for a failed distributed transcription chunk before the whole task fails. Retries are requeued immediately, so no RQ scheduler is required. |
 | `TRANSCRIPTION_CHUNK_RETRY_DELAY_SECONDS` | `10` | Pause inside the failed chunk job before it is requeued. |
@@ -141,7 +153,7 @@ Set configuration values in `.env`. Do not commit that file.
 
 This uses a Telegram **user account** through MTProto rather than a bot, so videos above 50 MB can be sent (subject to the account's Telegram upload limit). Add `phdownloader-telegram` only to the selected node’s `RQ_WORKER_QUEUES`; the session and all `TELEGRAM_*` secrets must exist only there.
 
-The web control is intentionally absent from normal use. Open the application with `#telegram` in the URL, paste a PornHub URL, select video, then enable **Send to Telegram**. A confirmation is shown before the task is created. The backend rejects Telegram publication for any non-PornHub-video request.
+The control is hidden from normal use. Open the application with `#telegram` in the URL, paste a video link (or upload a video file), then enable **Send to Telegram**. A confirmation is shown before the task is created. This is a UI gate, not access control: the API accepts `publish_to_telegram` for any single video link or uploaded video and rejects it for playlists, audio and transcripts.
 
 Telegram publication always retains the temporary source file on the server while it is uploaded; the browser is not redirected to download that video locally.
 
@@ -153,18 +165,69 @@ Authorize the account once on the publishing node, then discover the target ID:
 /opt/phdownloader/venv/bin/python telegram_auth.py list-dialogs
 ```
 
-## Deployment (Linux Systemd)
+## Deployment in detail (systemd)
 
-The application requires separate API and RQ worker services. On each server, deploy the same Git commit, configure `/opt/phdownloader/.env`, and ensure `SHARED_STORAGE_ROOT` references the same mounted storage on every node.
+`deploy/setup.sh` is the supported way to install a node: it renders the unit files
+for the checkout directory, so the application does not have to live in
+`/opt/phdownloader`. What it sets up:
+
+| Piece | Path |
+| --- | --- |
+| API (gunicorn, 2 processes × 8 threads) | `phdownloader-api.service`, port `PORT` (5008) |
+| RQ worker | `phdownloader-worker.service`, queues from `RQ_WORKER_QUEUES`, process count from `RQ_WORKER_PROCESSES` |
+| Redis (single node) | `phdownloader-redis.service`, `/etc/redis/phdownloader.conf`, data in `/var/lib/redis-phdownloader` |
+| yt-dlp nightly update | `phdownloader-ytdlp-update.timer` (daily) |
+| Access and service logs | `/var/log/phdownloader-api.log`, `/var/log/phdownloader-worker.log` (also `journalctl -u …`) |
+| Health check | `GET /health` returns `200 {"status":"ok","redis":true,"storage":true}` or `503` |
+
+The script also installs the fail2ban filter and jail (`/etc/fail2ban/jail.d/phdownloader.conf`).
+It bans direct connections to the API port only: behind a reverse proxy the client
+never reaches that port, so the proxy needs its own limit, and the proxy address
+must stay in `ignoreip`.
+
+An existing `.env` is never overwritten, and an existing Redis password is reused.
+To move the installation, copy the directory (with `.env`) and run the script again.
+
+### Upgrading a node
+
+`.env` is not tracked by git any more (it holds secrets and hosts differ), so back it
+up before pulling:
 
 ```bash
-cd /opt/phdownloader
-sudo ./deploy/setup.sh
+sudo cp /opt/phdownloader/.env /root/phdownloader.env.bak
+cd /opt/phdownloader && sudo git pull
+sudo ./deploy/setup.sh   # picks up new unit files and repairs a missing .env
 ```
 
-The script requires and creates a Python 3.11+ virtual environment, installs `curl-cffi`, deno and the nightly yt-dlp build, enables a daily `phdownloader-ytdlp-update.timer` (YouTube frequently breaks older yt-dlp versions), and starts `phdownloader-api` and `phdownloader-worker`. If an existing virtual environment uses Python 3.10, it is preserved with a timestamped `.python310.*` suffix and replaced. It disables the obsolete single-process `phdownloader` service so it cannot occupy the API port.
+If `git pull` stops because of `.env`, keep your file: it is no longer tracked, so a
+fresh clone gets `.env.example` instead, and `setup.sh` reuses whatever `REDIS_URL` your
+file already has.
 
-Downloaded-media links are logged in `${SHARED_STORAGE_ROOT}/download_links.log` by default. Set `DOWNLOAD_LINKS_LOG_PATH` in `.env` only when a different shared path is required.
+### Cluster (several nodes)
+
+All state lives in Redis and all files live in one shared directory, so nodes are
+stateless: run the API and a worker on as many servers as you need. A cluster needs:
+
+1. **One Redis for everybody.** Run one `phdownloader-redis.service` (set `REDIS_BIND=0.0.0.0` before the first run, or edit `/etc/redis/phdownloader.conf`) and put its address into every node's `REDIS_URL` **before** running `setup.sh`: with a non-local `REDIS_URL` the script skips the local Redis and only checks the connection. Redis also carries the app's abuse counters, so firewall it to the cluster nodes (6380 for clients, plus 24007–24008 and 49152–60999 if you replicate a GlusterFS volume).
+2. **One shared directory at the same absolute path.** Mount it first (NFS, GlusterFS, or anything POSIX that honours rename and atomic writes), then set `SHARED_STORAGE_ROOT` to the mount point on every node. Tasks store absolute paths, so the path must match exactly.
+3. **Per-node queue lists.** `RQ_WORKER_QUEUES` decides what each node takes:
+   * normal nodes: `phdownloader-default phdownloader-transcript`;
+   * nodes whose IP PornHub accepts: add `phdownloader-pornhub`;
+   * nodes whose IP YouTube accepts: add `phdownloader-youtube` (nodes that get the bot check mark themselves blocked for 6 h and pass jobs on);
+   * exactly one node with the Telegram session: add `phdownloader-telegram`.
+4. **Unique host names**, because the hostname identifies a node in the YouTube block key and in the task log; and NTP, because queue and task timestamps decide expirations.
+5. **The same code, yt-dlp build and models on every node.** Pre-warm the models by running one transcription per node, or share `HF_HOME`.
+
+```bash
+# each node
+git clone <repository-url> phdownloader && cd phdownloader
+sudo ./deploy/setup.sh
+# then edit .env: one REDIS_URL for all, same SHARED_STORAGE_ROOT, this node's queues
+sudo systemctl restart phdownloader-api phdownloader-worker
+```
+
+Check every node with `curl -s http://<node>:5008/health`; a node whose storage is not
+mounted reports `503` and should be taken out of rotation.
 
 ## Development
 

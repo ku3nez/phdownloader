@@ -1,149 +1,276 @@
 #!/bin/bash
-# Exit on errors, unset variables, and pipeline errors.
+# Installs phdownloader on a fresh Debian/Ubuntu or AlmaLinux/RHEL 10 server:
+# system packages, a Python virtual environment, a private Redis instance, the
+# configuration file and the systemd services. Run from the repository:
+#
+#   sudo ./deploy/setup.sh
+#
+# Re-running is safe: existing .env values, the virtual environment and the
+# Redis password are kept.
 set -euo pipefail
 
-# 1. Check if run as root
-if [ "$EUID" -ne 0 ]; then
-  echo "Error: Please run this script with root privileges (e.g. sudo ./setup.sh)"
+if [ "${EUID:-$(id -u)}" -ne 0 ]; then
+  echo "Error: run as root, e.g. sudo ./deploy/setup.sh" >&2
   exit 1
 fi
 
-PROJECT_DIR="/opt/phdownloader"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ENV_FILE="$PROJECT_DIR/.env"
 VENV_DIR="$PROJECT_DIR/venv"
-PYTHON_BIN="${PYTHON_BIN:-}"
+REDIS_CONF=/etc/redis/phdownloader.conf
+REDIS_DATA=/var/lib/redis-phdownloader
+DEFAULT_REDIS_PORT=6380
 
-require_python_311() {
-  "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
-}
+log() { printf '\n=== %s ===\n' "$*"; }
+die() { echo "Error: $*" >&2; exit 1; }
+env_value() { grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- || true; }
+install_unit() { sed "s#/opt/phdownloader#${PROJECT_DIR}#g" "$PROJECT_DIR/deploy/$1" >"/etc/systemd/system/$1"; chmod 644 "/etc/systemd/system/$1"; }
 
-echo "=== 1. Installing System Dependencies ==="
-if command -v apt-get >/dev/null 2>&1; then
-  apt-get update
-  apt-get install -y python3.11 python3.11-venv ffmpeg fail2ban curl aria2 nodejs
-  : "${PYTHON_BIN:=python3.11}"
-elif command -v dnf >/dev/null 2>&1; then
-  # AlmaLinux/RHEL 10 ships Python 3.12. EPEL's ffmpeg-free has no H.264
-  # decoder, so ffprobe cannot read ordinary MP4 video; use RPM Fusion's ffmpeg.
-  : "${PYTHON_BIN:=python3}"
-  dnf install -y epel-release
-  dnf install -y "https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-$(rpm -E %rhel).noarch.rpm"
-  if rpm -q ffmpeg-free >/dev/null 2>&1; then
-    dnf swap -y ffmpeg-free ffmpeg --allowerasing
-  fi
-  dnf install -y --allowerasing python3 python3-pip ffmpeg fail2ban curl aria2 nodejs git fuse-sshfs
+# ---------------------------------------------------------------------------
+# 1. Configuration file
+# ---------------------------------------------------------------------------
+log "Configuration"
+
+if [ ! -f "$ENV_FILE" ]; then
+  cp "$PROJECT_DIR/.env.example" "$ENV_FILE"
+  # The example points at /opt/phdownloader; keep the install relocatable.
+  sed -i "s#/opt/phdownloader#${PROJECT_DIR}#g" "$ENV_FILE"
+  echo "Created $ENV_FILE from .env.example"
+fi
+grep -qE '^REDIS_URL=' "$ENV_FILE" || echo "REDIS_URL=redis://127.0.0.1:${DEFAULT_REDIS_PORT}/7" >>"$ENV_FILE"
+grep -qE '^RQ_WORKER_QUEUES=' "$ENV_FILE" || echo "RQ_WORKER_QUEUES=phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube" >>"$ENV_FILE"
+
+REDIS_URL_VALUE="$(env_value REDIS_URL)"
+APP_PORT="$(env_value PORT)"; APP_PORT="${APP_PORT:-5008}"
+
+# Address part of the URL: "redis://auth@host:port/db".
+REDIS_ADDRESS="$(printf '%s' "$REDIS_URL_VALUE" | sed -E 's#^rediss?://##; s#/.*$##; s#^.*@##')"
+REDIS_HOST="${REDIS_ADDRESS%:*}"
+REDIS_PORT="${REDIS_ADDRESS##*:}"
+# Only our own default address is managed here; anything else is an external
+# Redis the administrator already runs.
+LOCAL_REDIS=no
+if [[ "$REDIS_HOST" =~ ^(127\.0\.0\.1|localhost|::1)$ && "$REDIS_PORT" =~ ^[0-9]+$ && "$REDIS_PORT" != "6379" ]]; then
+  LOCAL_REDIS=yes
+fi
+
+# Password from "redis://:pass@host:port/db"; generated for a fresh local instance.
+REDIS_PASS=""
+case "$REDIS_URL_VALUE" in
+  *"@"*) REDIS_PASS="${REDIS_URL_VALUE#redis://}"; REDIS_PASS="${REDIS_PASS%%@*}"; REDIS_PASS="${REDIS_PASS#*:}" ;;
+esac
+if [ "$LOCAL_REDIS" = yes ] && [ -z "$REDIS_PASS" ]; then
+  REDIS_PASS="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  sed -i "s#^REDIS_URL=.*#REDIS_URL=redis://:${REDIS_PASS}@127.0.0.1:${REDIS_PORT}/7#" "$ENV_FILE"
+  REDIS_URL_VALUE="$(env_value REDIS_URL)"
+  echo "Generated a Redis password in $ENV_FILE"
+fi
+if [ "$LOCAL_REDIS" = yes ]; then
+  echo "Queue: local Redis on 127.0.0.1:${REDIS_PORT}"
 else
-  echo "Error: neither apt-get nor dnf is available."
-  exit 1
+  echo "Queue: external Redis ($REDIS_ADDRESS)"
 fi
 
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-  echo "Error: $PYTHON_BIN is not installed. Install Python 3.11 or set PYTHON_BIN to a Python 3.11+ executable."
-  exit 1
-fi
-if ! require_python_311 "$PYTHON_BIN"; then
-  echo "Error: $PYTHON_BIN must be Python 3.11 or newer."
-  exit 1
+# ---------------------------------------------------------------------------
+# 2. System packages
+# ---------------------------------------------------------------------------
+log "System packages"
+
+if command -v apt-get >/dev/null 2>&1; then
+  PKGS="python3 python3-venv python3-pip ffmpeg curl aria2 nodejs fail2ban git"
+  if [ "$LOCAL_REDIS" = yes ]; then PKGS="$PKGS redis-server"; fi
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS
+elif command -v dnf >/dev/null 2>&1; then
+  dnf install -y -q epel-release || true
+  dnf install -y -q "https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-$(rpm -E %rhel).noarch.rpm" || true
+  if rpm -q ffmpeg-free >/dev/null 2>&1; then
+    dnf swap -y -q ffmpeg-free ffmpeg --allowerasing || true
+  fi
+  PKGS="python3 python3-pip ffmpeg curl aria2 nodejs fail2ban git"
+  dnf install -y -q $PKGS
+  if [ "$LOCAL_REDIS" = yes ]; then
+    # RHEL 10 ships valkey instead of redis; either binary satisfies the unit.
+    dnf install -y -q redis || dnf install -y -q valkey || true
+    if ! command -v redis-server >/dev/null 2>&1 && command -v valkey-server >/dev/null 2>&1; then
+      ln -sf "$(command -v valkey-server)" /usr/bin/redis-server
+      ln -sf "$(command -v valkey-cli)" /usr/bin/redis-cli
+    fi
+  fi
+else
+  die "neither apt-get nor dnf found; install python3, ffmpeg, curl, aria2 and redis by hand"
 fi
 
-# deno is yt-dlp's preferred JavaScript runtime for YouTube challenges.
-if ! command -v deno >/dev/null 2>&1; then
-  echo "Installing deno..."
-  tmp_zip="$(mktemp --suffix=.zip)"
-  curl -fsSL -o "$tmp_zip" https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip
-  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("deno", "/usr/local/bin")' "$tmp_zip"
-  chmod 755 /usr/local/bin/deno
-  rm -f "$tmp_zip"
-fi
+# ---------------------------------------------------------------------------
+# 3. Python 3.11+
+# ---------------------------------------------------------------------------
+log "Python"
 
-echo "=== 2. Setting up Python Virtual Environment ==="
-if [ -x "$VENV_DIR/bin/python" ] && ! require_python_311 "$VENV_DIR/bin/python"; then
-  backup_dir="${VENV_DIR}.python310.$(date +%Y%m%d%H%M%S)"
-  echo "Existing virtual environment uses Python below 3.11; moving it to $backup_dir"
+PYTHON_BIN=""
+for candidate in python3.13 python3.12 python3.11 python3; do
+  if command -v "$candidate" >/dev/null 2>&1 \
+    && "$candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    PYTHON_BIN="$candidate"
+    break
+  fi
+done
+[ -n "$PYTHON_BIN" ] || die "Python 3.11 or newer is required"
+echo "Using $("$PYTHON_BIN" --version)"
+
+if [ -x "$VENV_DIR/bin/python" ] \
+  && ! "$VENV_DIR/bin/python" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+  backup_dir="${VENV_DIR}.old.$(date +%Y%m%d%H%M%S)"
+  echo "Existing virtual environment is older than Python 3.11; moved to $backup_dir"
   mv "$VENV_DIR" "$backup_dir"
 fi
 if [ ! -x "$VENV_DIR/bin/python" ]; then
-  echo "Creating virtual environment in $VENV_DIR with $PYTHON_BIN..."
   "$PYTHON_BIN" -m venv "$VENV_DIR"
 fi
-
-echo "=== 3. Installing Python Dependencies ==="
-# Upgrade pip inside venv
-"$VENV_DIR/bin/pip" install --upgrade pip
-# Install requirements
+"$VENV_DIR/bin/pip" install -q --upgrade pip
 if [ -f "$PROJECT_DIR/requirements.txt" ]; then
-  "$VENV_DIR/bin/pip" install -r "$PROJECT_DIR/requirements.txt"
+  "$VENV_DIR/bin/pip" install -q -r "$PROJECT_DIR/requirements.txt"
+fi
+# YouTube breaks older extractors quickly; the nightly build carries fixes first.
+"$VENV_DIR/bin/pip" install -q -U --pre "yt-dlp[default,curl-cffi]"
+"$VENV_DIR/bin/python" -c 'import sys, yt_dlp; assert sys.version_info >= (3, 11); print(f"Python {sys.version.split()[0]}, yt-dlp {yt_dlp.version.__version__}")'
+
+# deno is yt-dlp's preferred JavaScript runtime for YouTube challenges.
+if ! command -v deno >/dev/null 2>&1; then
+  log "deno"
+  tmp_zip="$(mktemp --suffix=.zip)"
+  if curl -fsSL -o "$tmp_zip" https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip; then
+    "$VENV_DIR/bin/python" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("deno", "/usr/local/bin")' "$tmp_zip"
+    chmod 755 /usr/local/bin/deno
+  else
+    echo "Warning: deno download failed; YouTube needs node >= 20 (see YT_DLP_JS_RUNTIME)."
+  fi
+  rm -f "$tmp_zip"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. Redis
+# ---------------------------------------------------------------------------
+if [ "$LOCAL_REDIS" = yes ]; then
+  log "Redis"
+  command -v redis-server >/dev/null 2>&1 || die "redis-server is not installed"
+  REDIS_BIND="$(env_value REDIS_BIND)"; REDIS_BIND="${REDIS_BIND:-127.0.0.1}"
+  install -d -m 750 -o redis -g redis /etc/redis
+  install -d -m 750 -o redis -g redis "$REDIS_DATA"
+  cat >"$REDIS_CONF" <<EOF
+# Managed by deploy/setup.sh — one Redis instance dedicated to phdownloader.
+bind ${REDIS_BIND}
+port ${REDIS_PORT}
+daemonize no
+supervised systemd
+protected-mode no
+requirepass ${REDIS_PASS}
+appendonly yes
+dir ${REDIS_DATA}
+EOF
+  chmod 640 "$REDIS_CONF"
+  chown root:redis "$REDIS_CONF"
+  install_unit phdownloader-redis.service
+  systemd_redis=yes
 else
-  echo "Warning: requirements.txt not found in $PROJECT_DIR."
+  log "Redis (external)"
+  if ! "$VENV_DIR/bin/python" - "$ENV_FILE" <<'PY'
+import os, sys
+from dotenv import load_dotenv
+from redis import Redis
+
+load_dotenv(sys.argv[1])
+Redis.from_url(os.environ["REDIS_URL"]).ping()
+PY
+  then
+    echo "Warning: REDIS_URL is not reachable; fix it in $ENV_FILE before the services start."
+  fi
 fi
-# YouTube breaks older extractors quickly; the nightly build carries fixes
-# weeks before a stable release.
-"$VENV_DIR/bin/pip" install -U --pre "yt-dlp[default,curl-cffi]"
-"$VENV_DIR/bin/python" -c 'import sys, curl_cffi, yt_dlp; assert sys.version_info >= (3, 11); print(f"Python {sys.version.split()[0]}, yt-dlp {yt_dlp.version.__version__}, curl-cffi {curl_cffi.__version__}")'
 
-echo "=== 4. Configuring Systemd services ==="
-if [ ! -f "$PROJECT_DIR/deploy/phdownloader-api.service" ] || [ ! -f "$PROJECT_DIR/deploy/phdownloader-worker.service" ]; then
-  echo "Error: API or worker systemd service template not found."
-  exit 1
+# ---------------------------------------------------------------------------
+# 5. systemd services
+# ---------------------------------------------------------------------------
+log "Services"
+for unit in phdownloader-api.service phdownloader-worker.service \
+  phdownloader-ytdlp-update.service phdownloader-ytdlp-update.timer; do
+  install_unit "$unit"
+done
+touch /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
+chmod 640 /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
+
+if [ "${systemd_redis:-no}" = yes ]; then
+  systemctl daemon-reload
+  systemctl enable --now phdownloader-redis
+  for _ in $(seq 1 20); do
+    redis-cli -u "$REDIS_URL_VALUE" ping >/dev/null 2>&1 && break
+    sleep 1
+  done
+  redis-cli -u "$REDIS_URL_VALUE" ping >/dev/null 2>&1 \
+    || die "local Redis did not start; see journalctl -u phdownloader-redis"
+  echo "Redis is up: $REDIS_ADDRESS"
 fi
-cp "$PROJECT_DIR/deploy/phdownloader-api.service" /etc/systemd/system/phdownloader-api.service
-cp "$PROJECT_DIR/deploy/phdownloader-worker.service" /etc/systemd/system/phdownloader-worker.service
-cp "$PROJECT_DIR/deploy/phdownloader-ytdlp-update.service" /etc/systemd/system/phdownloader-ytdlp-update.service
-cp "$PROJECT_DIR/deploy/phdownloader-ytdlp-update.timer" /etc/systemd/system/phdownloader-ytdlp-update.timer
 
-# Ensure log file exists and is writable
-touch /var/log/phdownloader.log
-chmod 640 /var/log/phdownloader.log
-
-# The legacy single-process service cannot process RQ jobs. Stop it before the
-# API is restarted so it cannot keep the API port occupied during migration.
+# The legacy single-process unit cannot process RQ jobs and would occupy the port.
 if systemctl cat phdownloader >/dev/null 2>&1; then
   systemctl disable --now phdownloader
 fi
 
-# Reload systemd, enable and start the API and its RQ worker.
 systemctl daemon-reload
 systemctl enable phdownloader-api phdownloader-worker
 systemctl restart phdownloader-api phdownloader-worker
-# RQ imports job code in a fresh work-horse process for every job, so an
-# updated yt-dlp is used by the next job without restarting the worker.
 systemctl enable --now phdownloader-ytdlp-update.timer
 
-echo "=== 5. Configuring Fail2ban ==="
-# Copy fail2ban filter
-if [ -f "$PROJECT_DIR/deploy/fail2ban-filter.conf" ]; then
-  cp "$PROJECT_DIR/deploy/fail2ban-filter.conf" /etc/fail2ban/filter.d/phdownloader.conf
-  echo "Fail2ban filter installed to /etc/fail2ban/filter.d/phdownloader.conf"
-else
-  echo "Error: fail2ban-filter.conf not found!"
-  exit 1
+# ---------------------------------------------------------------------------
+# 6. fail2ban (bans direct connections to the API port)
+# ---------------------------------------------------------------------------
+if command -v fail2ban-client >/dev/null 2>&1 && systemctl cat fail2ban >/dev/null 2>&1; then
+  log "fail2ban"
+  install -m 644 "$PROJECT_DIR/deploy/fail2ban-filter.conf" /etc/fail2ban/filter.d/phdownloader.conf
+  sed "s#^port = .*#port = ${APP_PORT}#" "$PROJECT_DIR/deploy/fail2ban-jail.conf" >/etc/fail2ban/jail.d/phdownloader.conf
+  systemctl enable --now fail2ban
+  systemctl restart fail2ban || true
+  if ! systemctl is-active --quiet fail2ban; then
+    echo "Warning: fail2ban did not start (its own unit may be broken); the app's rate limits still apply."
+  fi
 fi
 
-# Copy fail2ban jail
-if [ -f "$PROJECT_DIR/deploy/fail2ban-jail.conf" ]; then
-  cp "$PROJECT_DIR/deploy/fail2ban-jail.conf" /etc/fail2ban/jail.d/phdownloader.conf
-  echo "Fail2ban jail installed to /etc/fail2ban/jail.d/phdownloader.conf"
+# ---------------------------------------------------------------------------
+# 7. Verification
+# ---------------------------------------------------------------------------
+log "Verification"
+for unit in phdownloader-api phdownloader-worker; do
+  if systemctl is-active --quiet "$unit"; then echo "$unit: active"; else echo "$unit: NOT active (journalctl -u $unit -n 50)"; fi
+done
+
+healthy=no
+for _ in $(seq 1 30); do
+  if "$VENV_DIR/bin/python" - "$APP_PORT" <<'PY' 2>/dev/null
+import json, sys, urllib.request
+with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/health", timeout=3) as response:
+    sys.exit(0 if response.status == 200 and json.load(response).get("status") == "ok" else 1)
+PY
+  then healthy=yes; break; fi
+  sleep 2
+done
+
+echo
+if [ "$healthy" = yes ]; then
+  echo "phdownloader is installed and healthy."
 else
-  echo "Error: fail2ban-jail.conf not found!"
-  exit 1
+  echo "phdownloader is installed, but /health is not OK yet: journalctl -u phdownloader-api -n 50"
 fi
+cat <<EOF
 
-# Restart fail2ban to load new jail
-systemctl restart fail2ban
+  Web UI:  http://<this-server>:${APP_PORT}/
+  Health:  http://127.0.0.1:${APP_PORT}/health
+  Logs:    journalctl -u phdownloader-api -f   /   journalctl -u phdownloader-worker -f
+  Config:  ${ENV_FILE}
 
-echo "=== 6. Verification Status ==="
-echo "Checking phdownloader API service status:"
-systemctl is-active phdownloader-api || echo "phdownloader-api service is NOT active"
-
-echo "Checking phdownloader worker service status:"
-systemctl is-active phdownloader-worker || echo "phdownloader-worker service is NOT active"
-
-echo "Checking fail2ban service status:"
-systemctl is-active fail2ban || echo "fail2ban is NOT active"
-
-echo "Checking fail2ban jail status:"
-fail2ban-client status phdownloader || echo "phdownloader jail is NOT loaded in fail2ban"
-
-echo "==========================================="
-echo "Setup complete! The app should be available at http://<your-server-ip>:5008"
-echo "To check app logs, run: tail -f /var/log/phdownloader.log"
-echo "==========================================="
+Next steps:
+  * Internet-facing: put nginx or Caddy in front with TLS. The proxy must allow
+    uploads up to MAX_UPLOAD_BYTES (1 GiB) and keep proxy_read_timeout >= 600s.
+  * Telegram publishing: fill TELEGRAM_* in ${ENV_FILE}, run
+    ./venv/bin/python telegram_auth.py request-code, then complete-code once
+    and add phdownloader-telegram to RQ_WORKER_QUEUES on this node only.
+  * Several servers: one central Redis and one shared SHARED_STORAGE_ROOT for
+    every node — see README "Cluster".
+EOF

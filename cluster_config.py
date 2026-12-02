@@ -28,6 +28,10 @@ RQ_YOUTUBE_QUEUE_NAME = os.getenv("RQ_YOUTUBE_QUEUE_NAME", "phdownloader-youtube
 RQ_TELEGRAM_QUEUE_NAME = os.getenv("RQ_TELEGRAM_QUEUE_NAME", "phdownloader-telegram")
 RQ_JOB_TIMEOUT = int(os.getenv("RQ_JOB_TIMEOUT", 60 * 60 * 6))
 RQ_RESULT_TTL = int(os.getenv("RQ_RESULT_TTL", 60 * 60 * 24))
+# A finished download keeps its .active marker until the publication job ends.
+# If no node consumes the Telegram queue, the marker must not pin the files
+# forever: after this long the publication is marked failed and the files expire.
+TELEGRAM_PUBLICATION_TIMEOUT_SECONDS = int(os.getenv("TELEGRAM_PUBLICATION_TIMEOUT_SECONDS", RQ_JOB_TIMEOUT))
 TRANSCRIPTION_CHUNK_SECONDS = int(os.getenv("TRANSCRIPTION_CHUNK_SECONDS", 600))
 TRANSCRIPTION_MIN_DISTRIBUTED_SECONDS = int(os.getenv("TRANSCRIPTION_MIN_DISTRIBUTED_SECONDS", 900))
 TRANSCRIPTION_DISTRIBUTED_ENABLED = os.getenv("TRANSCRIPTION_DISTRIBUTED_ENABLED", "true").lower() == "true"

@@ -25,6 +25,7 @@ from cluster_config import (
     TASK_QUEUE_TIMEOUT_SECONDS,
     TASK_STALL_TIMEOUT_SECONDS,
     TASKS_ROOT,
+    TELEGRAM_PUBLICATION_TIMEOUT_SECONDS,
 )
 from asr_routing import FAST_ENGINES, normalize_language, normalize_whisper_model
 from media_urls import is_pornhub_url, is_youtube_url
@@ -211,51 +212,75 @@ def calculate_eta(task: dict | None) -> int | None:
     return max(1, int(remaining_video_sec * factor / 60))
 
 
+def expire_stuck_telegram_publication(task_id: str, task: dict, now: float) -> bool:
+    """Fail a publication nobody consumed, so its retained file can expire."""
+    if task.get("status") != "completed" or str(task.get("telegram_status") or "") not in {"queued", "processing"}:
+        return False
+    waited = max(0, int(now) - int(task.get("updated_at", 0) or 0))
+    if waited <= TELEGRAM_PUBLICATION_TIMEOUT_SECONDS:
+        return False
+    error = f"Telegram publication was not picked up for {waited}s (timeout: {TELEGRAM_PUBLICATION_TIMEOUT_SECONDS}s)"
+    store.cancel_job(task.get("telegram_job_id"))
+    store.update_task(task_id, telegram_status="failed", telegram_error=error)
+    store.append_log(task_id, f"[{task_id}] {error}")
+    log_event("watchdog", f"telegram publication timed out task_id={task_id} waited={waited}s")
+    return True
+
+
+def run_cleanup_pass() -> None:
+    # Every gunicorn process on every API node runs this; the short-lived
+    # Redis lock lets only one of them do the work per pass.
+    if not store.acquire_global_lock("cleanup", max(1, CLEANUP_INTERVAL_SECONDS - 1)):
+        return
+    os.makedirs(TASKS_ROOT, exist_ok=True)
+    now = time.time()
+    for item in os.listdir(TASKS_ROOT):
+        item_path = os.path.join(TASKS_ROOT, item)
+        try:
+            task = store.get_task(item)
+            if task and expire_stuck_telegram_publication(item, task, now):
+                remove_active_marker(item)
+                task = store.get_task(item) or task
+            if task and task.get("status") in {"queued", "processing"}:
+                updated_at = int(task.get("updated_at", 0) or 0)
+                if now - updated_at > TASK_STALL_TIMEOUT_SECONDS:
+                    waiting = is_waiting_for_worker(task)
+                    limit = TASK_QUEUE_TIMEOUT_SECONDS if waiting else TASK_STALL_TIMEOUT_SECONDS
+                    if now - updated_at > limit:
+                        mark_stalled_task_failed(item, task, now, waiting=waiting)
+                        continue
+                log_event("cleanup", f"skip active task_id={item} status={task.get('status')}")
+                continue
+            if task and task.get("status") == "cancelled":
+                remove_active_marker(item)
+            # A directory whose .active marker has no task in Redis is an
+            # orphan (deleted key, crashed node): nothing will ever clear
+            # the marker, so it must expire like any other leftover.
+            if task and os.path.isdir(item_path) and os.path.exists(os.path.join(item_path, ".active")):
+                log_event("cleanup", f"skip task_id={item} because .active exists")
+                continue
+            # Speaker-labelled transcripts wait for the user to name the speakers.
+            expiration = max(FILE_EXPIRATION_SECONDS, 3600) if task and task.get("speakers") else FILE_EXPIRATION_SECONDS
+            if task and task.get("processing_mode") == batch.BATCH_MODE:
+                # Episodes are fetched one by one, give the user time.
+                expiration = max(FILE_EXPIRATION_SECONDS, batch.BATCH_FILE_EXPIRATION_SECONDS)
+            if now - os.path.getmtime(item_path) <= expiration:
+                continue
+            if os.path.isdir(item_path):
+                shutil.rmtree(item_path, ignore_errors=True)
+            elif os.path.isfile(item_path):
+                os.remove(item_path)
+            if task:
+                store.delete_task(item)
+            log_event("cleanup", f"deleted expired task_id={item} path={item_path}")
+        except Exception as exc:
+            log_event("cleanup", f"error while deleting {item_path}: {exc}")
+
+
 def cleanup_downloads() -> None:
     while True:
         try:
-            # Every gunicorn process on every API node starts this thread. The
-            # short-lived Redis lock lets only one of them run each pass.
-            if not store.acquire_global_lock("cleanup", max(1, CLEANUP_INTERVAL_SECONDS - 1)):
-                time.sleep(CLEANUP_INTERVAL_SECONDS)
-                continue
-            os.makedirs(TASKS_ROOT, exist_ok=True)
-            now = time.time()
-            for item in os.listdir(TASKS_ROOT):
-                item_path = os.path.join(TASKS_ROOT, item)
-                try:
-                    task = store.get_task(item)
-                    if task and task.get("status") in {"queued", "processing"}:
-                        updated_at = int(task.get("updated_at", 0) or 0)
-                        if now - updated_at > TASK_STALL_TIMEOUT_SECONDS:
-                            waiting = is_waiting_for_worker(task)
-                            limit = TASK_QUEUE_TIMEOUT_SECONDS if waiting else TASK_STALL_TIMEOUT_SECONDS
-                            if now - updated_at > limit:
-                                mark_stalled_task_failed(item, task, now, waiting=waiting)
-                                continue
-                        log_event("cleanup", f"skip active task_id={item} status={task.get('status')}")
-                        continue
-                    if task and task.get("status") == "cancelled":
-                        remove_active_marker(item)
-                    if os.path.isdir(item_path) and os.path.exists(os.path.join(item_path, ".active")):
-                        log_event("cleanup", f"skip task_id={item} because .active exists")
-                        continue
-                    # Speaker-labelled transcripts wait for the user to name the speakers.
-                    expiration = max(FILE_EXPIRATION_SECONDS, 3600) if task and task.get("speakers") else FILE_EXPIRATION_SECONDS
-                    if task and task.get("processing_mode") == batch.BATCH_MODE:
-                        # Episodes are fetched one by one, give the user time.
-                        expiration = max(FILE_EXPIRATION_SECONDS, batch.BATCH_FILE_EXPIRATION_SECONDS)
-                    if now - os.path.getmtime(item_path) <= expiration:
-                        continue
-                    if os.path.isdir(item_path):
-                        shutil.rmtree(item_path, ignore_errors=True)
-                    elif os.path.isfile(item_path):
-                        os.remove(item_path)
-                    if task:
-                        store.delete_task(item)
-                    log_event("cleanup", f"deleted expired task_id={item} path={item_path}")
-                except Exception as exc:
-                    log_event("cleanup", f"error while deleting {item_path}: {exc}")
+            run_cleanup_pass()
         except Exception as exc:
             log_event("cleanup", f"loop failure: {exc}")
         time.sleep(CLEANUP_INTERVAL_SECONDS)
@@ -329,11 +354,24 @@ def upload_too_large(_error):
 
 @app.before_request
 def refuse_banned_clients():
-    if request.endpoint in (None, "static"):
+    if request.endpoint in (None, "static", "health"):
         return None
     if abuse_guard.is_banned(store.redis, abuse_guard.client_ip(request)):
         return jsonify({"error": "Access denied"}), 403
     return None
+
+
+@app.route("/health")
+def health():
+    """Readiness for a load balancer or a monitoring probe: queue and storage."""
+    redis_ok = False
+    try:
+        redis_ok = bool(store.redis.ping())
+    except Exception:
+        pass
+    storage_ok = os.path.isdir(SHARED_STORAGE_ROOT) and os.access(SHARED_STORAGE_ROOT, os.W_OK)
+    ok = redis_ok and storage_ok
+    return jsonify({"status": "ok" if ok else "degraded", "redis": redis_ok, "storage": storage_ok}), 200 if ok else 503
 
 
 @app.route("/")
@@ -616,7 +654,12 @@ def get_progress(task_id: str):
 
 @app.route("/cancel/<task_id>", methods=["POST"])
 def cancel_task(task_id: str):
+    task = store.get_task(task_id) or {}
     if store.cancel_task(task_id):
+        # A queued job must leave the queue too, otherwise its worker starts
+        # later and overwrites the cancelled status with "processing".
+        store.cancel_job(task.get("rq_job_id"))
+        store.cancel_job(task.get("telegram_job_id"))
         remove_active_marker(task_id)
         store.append_log(task_id, f"[{task_id}] Task cancelled via HTTP")
         return jsonify({"success": True})

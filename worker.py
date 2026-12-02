@@ -849,6 +849,11 @@ def process_remote_media(task_id: str, url: str, quality: str = "720", download_
                       model_size=model_size, server_only=server_only)
     if is_youtube_url(url) and youtube_blocked() and hand_off_youtube(task_id, "worker.process_remote_media", url, skip=True, **job_kwargs):
         return
+    if check_cancel(task_id):
+        # Cancelled while the job was in the queue: do not report it as running.
+        store.set_status(task_id, "cancelled", error="Task cancelled by user")
+        log_event(task_id, "cancelled before the download started")
+        return
     store.set_status(task_id, "processing", worker_node=NODE_NAME)
     task_dir = os.path.join(TASKS_ROOT, task_id)
     os.makedirs(task_dir, exist_ok=True)
@@ -913,7 +918,7 @@ def process_remote_media(task_id: str, url: str, quality: str = "720", download_
             mark_youtube_blocked(task_id)
             if hand_off_youtube(task_id, "worker.process_remote_media", url, **job_kwargs):
                 return
-        store.set_status(task_id, "failed", error=str(exc))
+        store.set_status(task_id, "cancelled" if store.is_cancelled(task_id) else "failed", error=str(exc))
         log_event(task_id, f"failed: {exc}")
         log_event(task_id, traceback.format_exc())
         remove_active_marker(active_marker)
