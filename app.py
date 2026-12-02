@@ -251,14 +251,20 @@ def run_cleanup_pass() -> None:
                         continue
                 log_event("cleanup", f"skip active task_id={item} status={task.get('status')}")
                 continue
-            if task and task.get("status") == "cancelled":
-                remove_active_marker(item)
-            # A directory whose .active marker has no task in Redis is an
-            # orphan (deleted key, crashed node): nothing will ever clear
-            # the marker, so it must expire like any other leftover.
-            if task and os.path.isdir(item_path) and os.path.exists(os.path.join(item_path, ".active")):
-                log_event("cleanup", f"skip task_id={item} because .active exists")
+            # The marker only protects a file that a pending Telegram
+            # publication still needs. Any other leftover marker (failed,
+            # cancelled, completed without a publication) would pin the
+            # directory forever, so drop it and let the file expire.
+            pending_publication = (
+                task is not None
+                and task.get("status") == "completed"
+                and str(task.get("telegram_status") or "") in {"queued", "processing"}
+            )
+            if pending_publication:
+                log_event("cleanup", f"skip task_id={item} because its Telegram publication is pending")
                 continue
+            if os.path.isdir(item_path) and os.path.exists(os.path.join(item_path, ".active")):
+                remove_active_marker(item)
             # Speaker-labelled transcripts wait for the user to name the speakers.
             expiration = max(FILE_EXPIRATION_SECONDS, 3600) if task and task.get("speakers") else FILE_EXPIRATION_SECONDS
             if task and task.get("processing_mode") == batch.BATCH_MODE:
