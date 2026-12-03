@@ -83,11 +83,16 @@ if command -v apt-get >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS
 elif command -v dnf >/dev/null 2>&1; then
   dnf install -y -q epel-release || true
-  dnf install -y -q "https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-$(rpm -E %rhel).noarch.rpm" || true
+  RHEL_MAJOR="$(rpm -E %rhel 2>/dev/null || true)"
+  if [ -n "$RHEL_MAJOR" ] && [ "$RHEL_MAJOR" != "%rhel" ]; then
+    dnf install -y -q "https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-${RHEL_MAJOR}.noarch.rpm" || true
+  fi
   if rpm -q ffmpeg-free >/dev/null 2>&1; then
+    # RPM Fusion has the full build; EPEL's ffmpeg-free is an acceptable fallback.
     dnf swap -y -q ffmpeg-free ffmpeg --allowerasing || true
   fi
-  PKGS="python3 python3-pip ffmpeg curl aria2 nodejs fail2ban git"
+  # RHEL 8/9 ship Python 3.9 as python3; the app needs 3.11 or newer.
+  PKGS="python3.11 python3.11-pip python3-pip ffmpeg-free curl aria2 nodejs fail2ban git"
   dnf install -y -q $PKGS
   if [ "$LOCAL_REDIS" = yes ]; then
     # RHEL 10 ships valkey instead of redis; either binary satisfies the unit.
@@ -100,6 +105,9 @@ elif command -v dnf >/dev/null 2>&1; then
 else
   die "neither apt-get nor dnf found; install python3, ffmpeg, curl, aria2 and redis by hand"
 fi
+
+command -v ffmpeg >/dev/null 2>&1 \
+  || die "ffmpeg is required: on RHEL/CentOS install it from RPM Fusion or EPEL (ffmpeg-free)"
 
 # ---------------------------------------------------------------------------
 # 3. Python 3.11+
