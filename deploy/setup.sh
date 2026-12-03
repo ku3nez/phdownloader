@@ -61,9 +61,14 @@ case "$REDIS_URL_VALUE" in
 esac
 if [ "$LOCAL_REDIS" = yes ] && [ -z "$REDIS_PASS" ]; then
   REDIS_PASS="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-  sed -i "s#^REDIS_URL=.*#REDIS_URL=redis://:${REDIS_PASS}@127.0.0.1:${REDIS_PORT}/7#" "$ENV_FILE"
+  sed -i "s#^REDIS_URL=.*#REDIS_URL=redis://default:${REDIS_PASS}@127.0.0.1:${REDIS_PORT}/7#" "$ENV_FILE"
   REDIS_URL_VALUE="$(env_value REDIS_URL)"
   echo "Generated a Redis password in $ENV_FILE"
+fi
+if [ "$LOCAL_REDIS" = yes ]; then
+  # Redis 6 (RHEL 9) rejects AUTH with an empty username; name the default user.
+  sed -i -E 's#^REDIS_URL=redis://:([^@]+)@#REDIS_URL=redis://default:\1@#' "$ENV_FILE"
+  REDIS_URL_VALUE="$(env_value REDIS_URL)"
 fi
 if [ "$LOCAL_REDIS" = yes ]; then
   echo "Queue: local Redis on 127.0.0.1:${REDIS_PORT}"
