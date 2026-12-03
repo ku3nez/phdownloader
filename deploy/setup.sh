@@ -82,7 +82,10 @@ if command -v apt-get >/dev/null 2>&1; then
   apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS
 elif command -v dnf >/dev/null 2>&1; then
-  dnf install -y -q epel-release || true
+  dnf install -y -q epel-release dnf-plugins-core || true
+  # EPEL packages (ffmpeg-free, aria2) pull build-time libraries from CRB.
+  dnf config-manager --set-enabled crb >/dev/null 2>&1 \
+    || dnf config-manager --set-enabled powertools >/dev/null 2>&1 || true
   RHEL_MAJOR="$(rpm -E %rhel 2>/dev/null || true)"
   if [ -n "$RHEL_MAJOR" ] && [ "$RHEL_MAJOR" != "%rhel" ]; then
     dnf install -y -q "https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-${RHEL_MAJOR}.noarch.rpm" || true
