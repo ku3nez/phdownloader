@@ -95,7 +95,7 @@ elif command -v dnf >/dev/null 2>&1; then
     dnf swap -y -q ffmpeg-free ffmpeg --allowerasing || true
   fi
   # RHEL 8/9 ship Python 3.9 as python3; the app needs 3.11 or newer.
-  PKGS="python3.11 python3.11-pip python3-pip ffmpeg-free curl aria2 nodejs fail2ban git"
+  PKGS="python3.11 python3.11-pip python3-pip ffmpeg-free curl aria2 nodejs fail2ban git policycoreutils-python-utils"
   dnf install -y -q $PKGS
   if [ "$LOCAL_REDIS" = yes ]; then
     # RHEL 10 ships valkey instead of redis; either binary satisfies the unit.
@@ -180,6 +180,14 @@ dir ${REDIS_DATA}
 EOF
   chmod 640 "$REDIS_CONF"
   chown root:redis "$REDIS_CONF"
+  # Selinux only lets redis bind ports labelled redis_port_t and write to its
+  # own var_lib directory; register ours instead of disabling the policy.
+  if [ "$(getenforce 2>/dev/null)" = "Enforcing" ] && command -v semanage >/dev/null 2>&1; then
+    semanage port -a -t redis_port_t -p tcp "$REDIS_PORT" 2>/dev/null \
+      || semanage port -m -t redis_port_t -p tcp "$REDIS_PORT" 2>/dev/null || true
+    semanage fcontext -a -t redis_var_lib_t "${REDIS_DATA}(/.*)?" 2>/dev/null || true
+    restorecon -R "$REDIS_DATA" 2>/dev/null || true
+  fi
   install_unit phdownloader-redis.service
   systemd_redis=yes
 else
