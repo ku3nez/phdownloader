@@ -95,8 +95,12 @@ elif command -v dnf >/dev/null 2>&1; then
     dnf swap -y -q ffmpeg-free ffmpeg --allowerasing || true
   fi
   # RHEL 8/9 ship Python 3.9 as python3; the app needs 3.11 or newer.
-  PKGS="python3.11 python3.11-pip python3-pip ffmpeg-free curl aria2 nodejs fail2ban git policycoreutils-python-utils"
+  PKGS="python3.11 python3.11-pip python3-pip curl aria2 nodejs fail2ban git policycoreutils-python-utils"
   dnf install -y -q $PKGS
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    # RPM Fusion's full build first, EPEL's ffmpeg-free when that repo is absent.
+    dnf install -y -q ffmpeg || dnf install -y -q ffmpeg-free || true
+  fi
   if [ "$LOCAL_REDIS" = yes ]; then
     # RHEL 10 ships valkey instead of redis; either binary satisfies the unit.
     dnf install -y -q redis || dnf install -y -q valkey || true
