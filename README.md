@@ -124,7 +124,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `WHISPER_CPU_THREADS` | `2` | CPU threads per recognition process, for every engine. |
 | `TRANSCRIPTION_DISTRIBUTED_ENABLED` | `true` | Enables splitting long media into distributed transcription chunks. |
 | `TRANSCRIPTION_MIN_DISTRIBUTED_SECONDS` | `900` | Minimum media duration that activates distributed transcription. |
-| `TRANSCRIPTION_CHUNK_SECONDS` | `600` | Target duration of each FFmpeg audio chunk. |
+| `TRANSCRIPTION_CHUNK_SECONDS` | `600` | Maximum duration of each FFmpeg audio chunk. The task is split into `duration / live transcription workers` chunks (at least 60 s each), so adding workers shortens the chunks instead of leaving them idle. |
 | `TASK_STALL_TIMEOUT_SECONDS` | `300` | Marks a running task as failed when its worker has not updated it (progress or heartbeat) within this period, then removes its active marker. |
 | `TASK_QUEUE_TIMEOUT_SECONDS` | `10800` | A task whose job is still waiting in an RQ queue is not considered stalled; it fails only after waiting this long, and its queued jobs are cancelled. |
 | `TELEGRAM_PUBLICATION_TIMEOUT_SECONDS` | `21600` (6 h) | A completed task whose Telegram publication was never picked up from the queue is marked failed after this long, so its file can expire instead of keeping an `.active` marker forever. |

@@ -140,6 +140,34 @@ def should_distribute(duration: float) -> bool:
     )
 
 
+def live_transcription_workers() -> int:
+    """How many live workers consume the transcript queue right now."""
+    from rq import Worker
+
+    try:
+        return sum(
+            1
+            for worker in Worker.all(connection=store.rq_redis)
+            if RQ_TRANSCRIPT_QUEUE_NAME in worker.queue_names()
+        )
+    except Exception:
+        return 0
+
+
+def adaptive_chunk_seconds(
+    total_duration: float, workers: int, configured: int = TRANSCRIPTION_CHUNK_SECONDS
+) -> int:
+    """Chunk length that spreads one task over the live transcription workers.
+
+    A fixed 10-minute target leaves most of the cluster idle on long audio, so
+    aim at duration / workers while keeping at least a minute per chunk and
+    never exceeding the configured target.
+    """
+    if configured <= 0 or workers <= 1 or total_duration <= 0:
+        return configured
+    return max(60, min(configured, -(-int(total_duration) // workers)))
+
+
 def task_chunks_dir(task_id: str) -> str:
     return os.path.join(TASKS_ROOT, task_id, "chunks")
 
@@ -323,6 +351,9 @@ def split_audio_into_chunks(task_id: str, source_path: str, total_duration: floa
     parts_dir = task_parts_dir(task_id)
     os.makedirs(chunks_dir, exist_ok=True)
     os.makedirs(parts_dir, exist_ok=True)
+    workers = live_transcription_workers()
+    chunk_seconds = adaptive_chunk_seconds(total_duration, workers)
+    log_event(task_id, f"split_audio chunk_seconds={chunk_seconds} live_workers={workers}")
     pattern = os.path.join(chunks_dir, "chunk_%03d.wav")
     cmd = [
         "ffmpeg",
@@ -337,7 +368,7 @@ def split_audio_into_chunks(task_id: str, source_path: str, total_duration: floa
         "-f",
         "segment",
         "-segment_time",
-        str(TRANSCRIPTION_CHUNK_SECONDS),
+        str(chunk_seconds),
         "-c:a",
         "pcm_s16le",
         pattern,
@@ -361,7 +392,7 @@ def split_audio_into_chunks(task_id: str, source_path: str, total_duration: floa
     for index, chunk_path in enumerate(chunk_files):
         duration = get_media_duration(chunk_path)
         if duration <= 0:
-            duration = max(0.0, min(float(TRANSCRIPTION_CHUNK_SECONDS), total_duration - offset))
+            duration = max(0.0, min(float(chunk_seconds), total_duration - offset))
         chunk_id = f"chunk-{index:03d}"
         chunk_meta = {
             "chunk_id": chunk_id,
@@ -458,7 +489,7 @@ def enqueue_distributed_transcription(task_id: str, file_path: str, structured: 
         model_size=model_size,
         server_only=server_only,
     )
-    log_event(task_id, f"distributed_transcription duration={total_duration:.2f}s chunk_seconds={TRANSCRIPTION_CHUNK_SECONDS}")
+    log_event(task_id, f"distributed_transcription duration={total_duration:.2f}s chunk_target={TRANSCRIPTION_CHUNK_SECONDS}")
     resolve_task_language(task_id, file_path)
     chunks = split_audio_into_chunks(task_id, file_path, total_duration)
     store.save_chunks(task_id, chunks)
