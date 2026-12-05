@@ -3,6 +3,7 @@ import sys
 import os
 import traceback
 import time
+import threading
 from dotenv import load_dotenv
 import builtins
 
@@ -616,6 +617,17 @@ def _move_staged_download(staging_dir, output_path, progress_callback=None, chec
         })
 
 
+def _format_speed(bytes_per_second):
+    """Render a byte rate like yt-dlp does (``2.51MiB/s``); None means unknown."""
+    if bytes_per_second is None or bytes_per_second < 0:
+        return 'N/A'
+    value = float(bytes_per_second)
+    for unit in ('B/s', 'KiB/s', 'MiB/s', 'GiB/s'):
+        if value < 1024 or unit == 'GiB/s':
+            return f"{value:.2f}{unit}"
+        value /= 1024
+
+
 def download_media(url, output_path='downloads', quality='720', media_type='video', structured=True, model_size='base', progress_callback=None, metadata_callback=None, check_cancel=None, audio_language=None, filename_prefix='', egress_blocked=None, egress_event=None, transcode_audio=True):
     """Download one URL.  ``egress_blocked``/``egress_event`` let a worker share
     YouTube block state between jobs (see ``youtube_egress``)."""
@@ -686,6 +698,30 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
             if progress_callback:
                 progress_callback({'type': 'status', 'msg': f"ERROR: {strip_ansi(msg)}"})
 
+    # yt-dlp reports the gap between two progress callbacks as "speed"; with
+    # several fragments in flight those gaps are uneven (35KiB/s one moment,
+    # 3MiB/s the next), so the UI showed a rate that never matched reality.
+    # Average the bytes over the last few seconds instead.
+    speed_samples = {}
+    speed_lock = threading.Lock()
+
+    def smoothed_speed(d):
+        downloaded = d.get('downloaded_bytes')
+        if downloaded is None:
+            return None
+        now = time.monotonic()
+        key = d.get('filename') or d.get('tmpfilename') or ''
+        with speed_lock:
+            samples = speed_samples.setdefault(key, [])
+            samples.append((now, downloaded))
+            while samples and now - samples[0][0] > 5.0:
+                samples.pop(0)
+            first_time, first_bytes = samples[0]
+            elapsed = now - first_time
+            if elapsed < 1.5 or downloaded < first_bytes:
+                return None
+            return (downloaded - first_bytes) / elapsed
+
     def hook(d):
         if d['status'] == 'downloading':
             if progress_callback:
@@ -696,10 +732,11 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
                 except ValueError:
                     percentage = 0.0
 
+                smoothed = smoothed_speed(d)
                 progress_info = {
                     'type': 'progress',
                     'percentage': percentage,
-                    'speed': strip_ansi(d.get('_speed_str', 'N/A')),
+                    'speed': _format_speed(smoothed) if smoothed is not None else strip_ansi(d.get('_speed_str', 'N/A')),
                     'downloaded': strip_ansi(d.get('_downloaded_bytes_str', 'N/A')),
                     'total': strip_ansi(d.get('_total_bytes_str', d.get('_total_bytes_estimate_str', 'N/A'))),
                     'eta': strip_ansi(d.get('_eta_str', 'N/A'))
