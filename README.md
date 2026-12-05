@@ -122,6 +122,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `ASR_GIGAAM_QUANTIZATION` | unset | Set to `int8` to load quantized GigaAM weights (less memory, similar speed). |
 | `ASR_PARAKEET_QUANTIZATION` | `int8` | Parakeet weights; full precision (empty value) needs about 2.4 GB of RAM per process. |
 | `WHISPER_CPU_THREADS` | `2` | CPU threads per recognition process, for every engine. |
+| `WHISPER_MODEL` | `turbo` | Default Whisper engine for languages outside GigaAM/Parakeet. `turbo` is the most accurate and takes about 2.7 GB per process; `small` takes about half the memory and is roughly 2.3 times faster. |
 | `TRANSCRIPTION_DISTRIBUTED_ENABLED` | `true` | Enables splitting long media into distributed transcription chunks. |
 | `TRANSCRIPTION_MIN_DISTRIBUTED_SECONDS` | `900` | Minimum media duration that activates distributed transcription. |
 | `TRANSCRIPTION_CHUNK_SECONDS` | `600` | Maximum duration of each FFmpeg audio chunk. The task is split into `duration / live transcription workers` chunks (at least 60 s each), so adding workers shortens the chunks instead of leaving them idle. |

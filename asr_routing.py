@@ -14,7 +14,9 @@ PARAKEET_LANGUAGES = frozenset({
 })
 FAST_ENGINES = ("gigaam", "parakeet")
 WHISPER_MODELS = ("small", "medium", "turbo", "large-v3")
-DEFAULT_WHISPER_MODEL = "turbo"
+# turbo is the most accurate option and about 2.3x slower than small; a
+# memory-tight node can set WHISPER_MODEL=small.
+DEFAULT_WHISPER_MODEL = os.getenv("WHISPER_MODEL", "turbo")
 
 
 def enabled_fast_engines() -> set[str]:
