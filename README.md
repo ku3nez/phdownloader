@@ -150,7 +150,8 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `TELEGRAM_API_ID` | unset | Telegram application ID; keep only in the publishing node’s `.env`. |
 | `TELEGRAM_API_HASH` | unset | Telegram application hash; keep only in the publishing node’s `.env`. |
 | `TELEGRAM_PHONE` | unset | Phone number of the Telegram account used for publication. |
-| `TELEGRAM_TARGET_CHAT_ID` | unset | Numeric ID of the target group/channel. |
+| `TELEGRAM_TARGET_CHAT_ID` | unset | Numeric ID of the target group/channel for video publication. |
+| `TELEGRAM_NOTIFY_CHAT_ID` | `me` (Saved Messages) | Where `scripts/check_updates.py` posts update reports. A numeric ID or `@username` sends them to that private chat instead; the publication channel is never used. |
 | `TELEGRAM_SESSION_PATH` | `/opt/phdownloader/telegram.session` | MTProto session file, never commit or share it. |
 | `TELEGRAM_AUTH_STATE_PATH` | `/opt/phdownloader/telegram-auth.json` | Temporary authorization state; it is deleted after successful login. |
 

@@ -18,22 +18,45 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-def _settings() -> tuple[int, str, int, str]:
+def _credentials() -> tuple[int, str, str]:
     api_id_raw = os.getenv("TELEGRAM_API_ID", "").strip()
     api_hash = os.getenv("TELEGRAM_API_HASH", "").strip()
-    target_chat_id = os.getenv("TELEGRAM_TARGET_CHAT_ID", "").strip()
     session_path = os.getenv("TELEGRAM_SESSION_PATH", "/opt/phdownloader/telegram.session").strip()
-    if not api_id_raw or not api_hash or not target_chat_id:
-        raise RuntimeError("Telegram is not configured: TELEGRAM_API_ID, TELEGRAM_API_HASH and TELEGRAM_TARGET_CHAT_ID are required")
+    if not api_id_raw or not api_hash:
+        raise RuntimeError("Telegram is not configured: TELEGRAM_API_ID and TELEGRAM_API_HASH are required")
     try:
         api_id = int(api_id_raw)
     except ValueError as exc:
         raise RuntimeError("TELEGRAM_API_ID must be numeric") from exc
+    return api_id, api_hash, session_path
+
+
+def _settings() -> tuple[int, str, int, str]:
+    api_id, api_hash, session_path = _credentials()
+    target_chat_id = os.getenv("TELEGRAM_TARGET_CHAT_ID", "").strip()
+    if not target_chat_id:
+        raise RuntimeError("TELEGRAM_TARGET_CHAT_ID is required to publish videos")
     try:
         numeric_target_chat_id = int(target_chat_id)
     except ValueError as exc:
         raise RuntimeError("TELEGRAM_TARGET_CHAT_ID must be a numeric Telegram chat ID") from exc
     return api_id, api_hash, numeric_target_chat_id, session_path
+
+
+def notify_chat_id() -> int | str:
+    """Private target for operational reports (update checks).
+
+    Defaults to the account's Saved Messages so reports never land in the
+    publication channel.  Set TELEGRAM_NOTIFY_CHAT_ID to a numeric ID,
+    @username, or "me" to choose another private chat.
+    """
+    raw = os.getenv("TELEGRAM_NOTIFY_CHAT_ID", "").strip()
+    if not raw:
+        return "me"
+    try:
+        return int(raw)
+    except ValueError:
+        return raw
 
 
 def caption_for_file(file_path: str) -> str:
@@ -236,10 +259,12 @@ async def _publish_video_async(file_path: str) -> int:
                 pass
 
 
-async def _send_text_async(text: str) -> int:
+async def _send_text_async(text: str, chat_id: int | str | None = None) -> int:
     from telethon import TelegramClient
 
-    api_id, api_hash, target_chat_id, session_path = _settings()
+    api_id, api_hash, session_path = _credentials()
+    if chat_id is None:
+        chat_id = notify_chat_id()
     session_parent = os.path.dirname(session_path)
     if session_parent:
         os.makedirs(session_parent, exist_ok=True)
@@ -248,15 +273,15 @@ async def _send_text_async(text: str) -> int:
     try:
         if not await client.is_user_authorized():
             raise RuntimeError("Telegram account is not authorized; complete telegram_auth.py first")
-        message = await client.send_message(target_chat_id, text)
+        message = await client.send_message(chat_id, text)
         return int(message.id)
     finally:
         await client.disconnect()
 
 
-def send_message(text: str) -> int:
-    """Send one plain text message to the configured target chat."""
-    return asyncio.run(_send_text_async(text))
+def send_message(text: str, chat_id: int | str | None = None) -> int:
+    """Send one plain text message to a private chat (default: Saved Messages)."""
+    return asyncio.run(_send_text_async(text, chat_id))
 
 
 def publish_video(file_path: str) -> int:
