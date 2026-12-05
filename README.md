@@ -129,6 +129,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `TASK_QUEUE_TIMEOUT_SECONDS` | `10800` | A task whose job is still waiting in an RQ queue is not considered stalled; it fails only after waiting this long, and its queued jobs are cancelled. |
 | `TELEGRAM_PUBLICATION_TIMEOUT_SECONDS` | `21600` (6 h) | A completed task whose Telegram publication was never picked up from the queue is marked failed after this long, so its file can expire instead of keeping an `.active` marker forever. |
 | `TASK_HEARTBEAT_SECONDS` | `min(60, TASK_STALL_TIMEOUT_SECONDS/4)` | How often a running job refreshes its task, so silent steps (FFmpeg merge, audio splitting) are not mistaken for a dead worker. |
+| `PHD_DOWNLOAD_TMP_DIR` | `/var/tmp/phd-downloads` | Local scratch directory for media downloads. yt-dlp writes there and the finished files are copied to shared storage once; needs free space for the largest downloaded file. |
 | `TRANSCRIPTION_CHUNK_RETRIES` | `2` | Extra attempts for a failed distributed transcription chunk before the whole task fails. Retries are requeued immediately, so no RQ scheduler is required. |
 | `TRANSCRIPTION_CHUNK_RETRY_DELAY_SECONDS` | `10` | Pause inside the failed chunk job before it is requeued. |
 | `DOWNLOAD_LINKS_LOG_PATH` | `${SHARED_STORAGE_ROOT}/download_links.log` | Optional explicit path for the successful-download source-link log. |
