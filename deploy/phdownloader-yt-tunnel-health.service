@@ -1,0 +1,7 @@
+[Unit]
+Description=Check phdownloader YouTube SOCKS tunnels
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/sbin/phd-yt-tunnel.sh check
+Environment=PHD_DIR=/opt/phdownloader

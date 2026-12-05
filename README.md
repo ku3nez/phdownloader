@@ -38,7 +38,7 @@ A web application for downloading media and creating transcripts. Flask accepts 
 - **Source-link audit log:** each successful remote media download is appended to `${SHARED_STORAGE_ROOT}/download_links.log`, independent of which worker processed it.
 - **Playlists and series:** a playlist, channel or series link (anything yt-dlp lists as a playlist) shows a grid of its videos; pick all, some (click, Shift+click, or a range like `1-10, 15`) and download them as video, audio or subtitles. Every video is its own job, so several nodes download in parallel; the page shows one bar per video with a download link, plus a ZIP of everything (streamed, no temporary archive). Files are kept for `BATCH_FILE_EXPIRATION_SECONDS` (3 h).
 - **Audio track choice:** when a video has several audio tracks (e.g. YouTube dubs), the page offers them; the chosen language is used for every video of a playlist, falling back to the original track where it is missing.
-- **YouTube bot-check failover:** when YouTube answers a node with “Sign in to confirm you're not a bot”, that node marks itself blocked for `YOUTUBE_BLOCK_TTL_SECONDS` (6 h) and hands the job back to the YouTube queue, so a node YouTube still accepts takes it; blocked nodes pass new YouTube jobs on as well. The task fails only when no other YouTube node is free of the block.
+- **YouTube egress fallback:** a node reaches YouTube through its own address and through SOCKS tunnels to other PHD nodes (`deploy/phdownloader-yt-tunnel.service`, one tunnel per peer). `YT_DLP_YOUTUBE_PROXIES` lists at least two exits on different hosts; a download tries them in order and, on a bot check, HTTP 403/429 or a timeout, moves to the next exit before the job is handed to another worker. Blocks are remembered per exit (`phd:youtube-egress-blocked:<name>`, `YOUTUBE_BLOCK_TTL_SECONDS`), so one blocked exit does not take the node off the queue; a node marks itself blocked (`phd:youtube-blocked:<host>`) only when every exit answered with a policy block. When everything is blocked the task fails with the list of exits and answers instead of hanging.
 - **YouTube cookies kept fresh on the server:** a dedicated Google account stays signed in inside a real Chromium profile on vdsina (`deploy/cookies`). Every 4 hours `phdownloader-cookies.timer` opens YouTube in that profile headlessly, exports the cookies to `${SHARED_STORAGE_ROOT}/cookies/youtube.txt` (used by every node via `YT_DLP_COOKIE_FILE`; each job works on a private copy) and checks them with yt-dlp; the result is in `cookies/status.json`. To sign in (once, or after Google ends the session): `deploy/cookies/login.sh start` on vdsina prints a noVNC address and password, sign in there, then `deploy/cookies/login.sh stop`. If Google refuses the sign-in from the server (phone check), sign in on your own computer in a private window, export the cookies with a cookies.txt extension and load them into the server profile: `deploy/cookies/login.sh import cookies.txt`. Build the image with `docker build -t phd-cookies deploy/cookies`.
 - **Abuse protection:** links are accepted only if they are http(s) and point to public addresses; every API/worker process also refuses socket connections to private, loopback and link-local addresses (`url_guard.py`), so the servers' metadata service and local services cannot be reached through a download. `/start` and `/inspect` are rate-limited per client (`RATE_LIMIT_START`, `RATE_LIMIT_INSPECT` per 10 min); a client that submits refused links three times is banned for a day (`BAN_AFTER_REJECTED_LINKS`, `BAN_SECONDS`). Behind the reverse proxies the client address is the right-most `X-Forwarded-For` entry that is not one of our proxies (`TRUSTED_PROXY_NETS`).
 - **Public task view:** `/progress` returns only what the page uses; log lines are cleaned of file paths, server host names and addresses, job ids and tracebacks (`public_view.py`). The full log stays in Redis and the service logs.
@@ -111,7 +111,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `RQ_DEFAULT_QUEUE_NAME` | `phdownloader-default` | Queue for video and audio downloads. |
 | `RQ_TRANSCRIPT_QUEUE_NAME` | `phdownloader-transcript` | Queue for transcription and distributed chunks. |
 | `RQ_PORNHUB_QUEUE_NAME` | `phdownloader-pornhub` | Dedicated queue for PornHub downloads. Assign it only to workers whose IP is accepted by PornHub. |
-| `RQ_YOUTUBE_QUEUE_NAME` | `phdownloader-youtube` | Dedicated queue for YouTube downloads and YouTube transcripts. Assign it only to workers whose IP YouTube does not bot-check; long transcriptions are still split onto the transcript queue. |
+| `RQ_YOUTUBE_QUEUE_NAME` | `phdownloader-youtube` | Dedicated queue for YouTube downloads and YouTube transcripts. Every node can take it because every node has its own YouTube exits (see "YouTube egress"); long transcriptions are still split onto the transcript queue. |
 | `RQ_TELEGRAM_QUEUE_NAME` | `phdownloader-telegram` | Dedicated queue for Telegram publication. Assign it to exactly one node that holds the Telegram account session. |
 | `NODE_DISPLAY_NAME` | hostname | Short node name shown in task logs and in the per-chunk progress bars. |
 | `RQ_WORKER_PROCESSES` | `1` | Worker processes started by the systemd worker unit. |
@@ -140,7 +140,10 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `YT_DLP_COOKIE_FILE` | `cookies.txt` | Optional Netscape cookie file for sites that require an authenticated session. Every node that may process a task must have an up-to-date copy at this path. A configured but missing file is reported in the task log. |
 | `YT_DLP_COOKIES_BROWSER` | unset | Optional browser name used to read local cookies on the worker. |
 | `YT_DLP_PROXY` | unset | Optional HTTP/SOCKS proxy URL for yt-dlp. |
-| `YT_DLP_YOUTUBE_PROXY` | unset | Proxy used only for YouTube (overrides `YT_DLP_PROXY` there). Lets a node whose IP YouTube bot-checks consume the YouTube queue, e.g. `socks5://127.0.0.1:1080` from `deploy/phdownloader-yt-tunnel.service`. |
+| `YT_DLP_YOUTUBE_PROXIES` | unset | Ordered YouTube exits: `name=socks5://127.0.0.1:1080,name2=socks5://127.0.0.1:1081`. A download tries them in order and falls over on a bot check, 403, 429 or timeout; the node's direct route is always appended last. Each exit name is what the block key records, so keep names equal to host names. |
+| `YT_DLP_YOUTUBE_PROXY` | unset | Legacy single YouTube proxy; still accepted and tried before the direct route. Prefer `YT_DLP_YOUTUBE_PROXIES`. |
+| `YT_TUNNEL_PEERS` | unset | Peers this node opens SOCKS tunnels to: `name=host ...`, at least two different hosts and never this node. Rendered into `deploy/phdownloader-yt-tunnel.service`; the matching local ports go into `YT_DLP_YOUTUBE_PROXIES`. |
+| `YT_TUNNEL_BASE_PORT` | `1080` | First local SOCKS port; peers get consecutive ports (1080, 1081, …). |
 | `YT_DLP_JS_RUNTIME` | `deno,node` | Comma-separated JavaScript runtimes for yt-dlp's YouTube challenges; the first available is used. node must be 22 or newer. |
 | `TELEGRAM_API_ID` | unset | Telegram application ID; keep only in the publishing node’s `.env`. |
 | `TELEGRAM_API_HASH` | unset | Telegram application hash; keep only in the publishing node’s `.env`. |
@@ -169,12 +172,14 @@ Authorize the account once on the publishing node, then discover the target ID:
 
 `deploy/setup.sh` is the supported way to install a node: it renders the unit files
 for the checkout directory, so the application does not have to live in
-`/opt/phdownloader`. What it sets up:
+`/opt/phdownloader`. Add `--worker-only` for a cluster node that must not run the
+API (the API unit is installed but left disabled). What it sets up:
 
 | Piece | Path |
 | --- | --- |
 | API (gunicorn, 2 processes × 8 threads) | `phdownloader-api.service`, port `PORT` (5008) |
 | RQ worker | `phdownloader-worker.service`, queues from `RQ_WORKER_QUEUES`, process count from `RQ_WORKER_PROCESSES` |
+| YouTube exits | `phdownloader-yt-tunnel.service` (one SOCKS tunnel per `YT_TUNNEL_PEERS` entry), `phdownloader-yt-tunnel-health.timer` (probes each exit every 10 min) |
 | Redis (single node) | `phdownloader-redis.service`, `/etc/redis/phdownloader.conf`, data in `/var/lib/redis-phdownloader` |
 | yt-dlp nightly update | `phdownloader-ytdlp-update.timer` (daily) |
 | Access and service logs | `/var/log/phdownloader-api.log`, `/var/log/phdownloader-worker.log` (also `journalctl -u …`) |
@@ -213,7 +218,7 @@ stateless: run the API and a worker on as many servers as you need. A cluster ne
 3. **Per-node queue lists.** `RQ_WORKER_QUEUES` decides what each node takes:
    * normal nodes: `phdownloader-default phdownloader-transcript`;
    * nodes whose IP PornHub accepts: add `phdownloader-pornhub`;
-   * nodes whose IP YouTube accepts: add `phdownloader-youtube` (nodes that get the bot check mark themselves blocked for 6 h and pass jobs on);
+   * every node: `phdownloader-youtube` — each node reaches YouTube through its own exits (see "YouTube egress"), so no IP whitelist is needed;
    * exactly one node with the Telegram session: add `phdownloader-telegram`.
 4. **Unique host names**, because the hostname identifies a node in the YouTube block key and in the task log; and NTP, because queue and task timestamps decide expirations.
 5. **The same code, yt-dlp build and models on every node.** Pre-warm the models by running one transcription per node, or share `HF_HOME`.
@@ -229,8 +234,46 @@ sudo systemctl restart phdownloader-api phdownloader-worker
 Check every node with `curl -s http://<node>:5008/health`; a node whose storage is not
 mounted reports `503` and should be taken out of rotation.
 
-## Development
+### YouTube egress (tunnels)
 
-* **Backend:** Python, Flask, Redis, RQ
-* **Media engine:** yt-dlp, curl-cffi, FFmpeg, Faster Whisper
-* **Frontend:** Vanilla JS, HTML5, CSS3
+YouTube bot-checks or throttles some datacenter ranges. Every node therefore
+downloads YouTube through one of several exits: SOCKS tunnels to other PHD nodes,
+with the node's own address as the last candidate. One blocked exit is remembered
+for `YOUTUBE_BLOCK_TTL_SECONDS` and skipped by later jobs; the node itself is only
+taken off the queue when every exit reports a policy block. A job that exhausts all
+exits is handed to another worker up to `YOUTUBE_MAX_HANDOFFS` times and then fails
+with a message naming the exits and their answers.
+
+Topology rules:
+
+* each node lists **at least two peers on different hosts** in `YT_TUNNEL_PEERS`;
+* a node must **never** list itself (the tunnel script refuses that);
+* the peers are stable nodes, so a retiring node is not an exit for anybody;
+* the exit side accepts only restricted keys: `phdtunnel` has a nologin shell and
+  every `authorized_keys` line is
+  `restrict,port-forwarding,command="/usr/sbin/nologin" <key>`. The SOCKS listener
+  stays on `127.0.0.1` of the consuming node, so nothing is exposed outward.
+
+Install on every node (root):
+
+```bash
+# 1. peers this node will go through, and the matching local ports
+#    .env
+YT_TUNNEL_PEERS="onecom-de-01=81.88.23.239 vdsina-nl-04=195.63.137.231"
+YT_DLP_YOUTUBE_PROXIES="onecom-de-01=socks5://127.0.0.1:1080,vdsina-nl-04=socks5://127.0.0.1:1081"
+sudo ./deploy/setup.sh            # creates phdtunnel, the key, the units; starts the tunnels
+cat /root/.ssh/phd_yt_tunnel.pub  # add this line to every peer below
+# 2. on every peer, as root:
+sed 's#^#restrict,port-forwarding,command="/usr/sbin/nologin" #' /root/.ssh/phd_yt_tunnel.pub \
+  >> /home/phdtunnel/.ssh/authorized_keys
+chown phdtunnel: /home/phdtunnel/.ssh/authorized_keys
+chmod 600 /home/phdtunnel/.ssh/authorized_keys
+# 3. verify from the consuming node
+/usr/local/sbin/phd-yt-tunnel.sh check   # OK … egress=<exit IP> per tunnel
+sudo python3 -m youtube_egress            # JSON status of YT_DLP_YOUTUBE_PROXIES
+```
+
+`phdownloader-yt-tunnel-health.timer` runs `check` every 10 minutes and logs
+`OK`/`FAIL` with the egress IP to the journal, so a dead or blocked exit is visible
+before a user hits it. The download task log shows the exit used for every attempt
+(`YouTube egress: onecom-de-01 (socks5://127.0.0.1:1080)`).

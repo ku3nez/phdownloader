@@ -32,6 +32,7 @@ from media_urls import is_youtube_url
 from downloader import detect_language, download_media, get_media_duration, transcribe_with_whisper
 from task_store import TaskStore
 import url_guard
+import youtube_egress
 
 load_dotenv()
 
@@ -710,6 +711,36 @@ def youtube_block_key(host: str) -> str:
     return f"phd:youtube-blocked:{host}"
 
 
+def egress_block_key(name: str) -> str:
+    return f"phd:youtube-egress-blocked:{name}"
+
+
+def egress_blocked(name: str) -> bool:
+    """Another job found this exit (a tunnel or the node itself) blocked."""
+    try:
+        return bool(store.redis.exists(egress_block_key(name)))
+    except Exception:
+        return False
+
+
+def mark_egress_blocked(name: str, reason: str) -> None:
+    try:
+        store.redis.set(egress_block_key(name), f"{reason}@{int(time.time())}", ex=YOUTUBE_BLOCK_TTL_SECONDS)
+    except Exception as exc:
+        print(f"Failed to mark YouTube egress {name} blocked: {exc}", flush=True)
+
+
+def record_egress_event(task_id: str, name: str, status: str, reason: str) -> None:
+    """Persist an egress verdict reported by downloader."""
+    if status == "blocked":
+        mark_egress_blocked(name, reason)
+        log_event(task_id, f"YouTube egress {name} blocked ({reason}); skipping it for {YOUTUBE_BLOCK_TTL_SECONDS // 3600} h")
+    elif status == "down":
+        log_event(task_id, f"YouTube egress {name} unreachable ({reason or 'down'})")
+    elif status == "ok":
+        log_event(task_id, f"YouTube egress {name} accepted the download")
+
+
 def youtube_blocked(host: str = HOST_KEY) -> bool:
     try:
         return bool(store.redis.exists(youtube_block_key(host)))
@@ -719,6 +750,9 @@ def youtube_blocked(host: str = HOST_KEY) -> bool:
 
 def mark_youtube_blocked(task_id: str) -> None:
     store.redis.set(youtube_block_key(HOST_KEY), str(int(time.time())), ex=YOUTUBE_BLOCK_TTL_SECONDS)
+    # Also remember the direct exit, so this node's own address is skipped even
+    # when NODE_DISPLAY_NAME differs from the RQ hostname.
+    mark_egress_blocked(NODE_NAME, "bot-check")
     log_event(task_id, f"YouTube bot check on {NODE_NAME}; this node skips YouTube for {YOUTUBE_BLOCK_TTL_SECONDS // 3600} h")
 
 
@@ -820,6 +854,8 @@ def process_playlist_item(task_id: str, chunk_id: str) -> None:
             check_cancel=lambda: store.is_cancelled(task_id),
             audio_language=task.get("audio_language") or None,
             filename_prefix=prefix,
+            egress_blocked=egress_blocked,
+            egress_event=lambda name, status, reason: record_egress_event(task_id, name, status, reason),
         )
         if not filename or not os.path.exists(filename):
             raise RuntimeError("Download finished without output file")
@@ -832,7 +868,14 @@ def process_playlist_item(task_id: str, chunk_id: str) -> None:
         log_download_link(url, filename)
         log_event(task_id, f"playlist item {chunk.get('index')} completed filename={filename}")
     except Exception as exc:
-        if is_youtube_url(url) and is_youtube_bot_check(exc):
+        if isinstance(exc, youtube_egress.YouTubeEgressError):
+            # Every egress this node has failed: the exits that answered were
+            # already recorded through egress_event; let another node try.
+            if exc.all_blocked:
+                mark_youtube_blocked(task_id)
+            if hand_off_youtube(task_id, "worker.process_playlist_item", chunk_id, chunk_id=chunk_id):
+                return
+        elif is_youtube_url(url) and is_youtube_bot_check(exc):
             mark_youtube_blocked(task_id)
             if hand_off_youtube(task_id, "worker.process_playlist_item", chunk_id, chunk_id=chunk_id):
                 return
@@ -880,6 +923,8 @@ def process_remote_media(task_id: str, url: str, quality: str = "720", download_
             metadata_callback=update_metadata,
             check_cancel=lambda: check_cancel(task_id),
             audio_language=(store.get_task(task_id) or {}).get("audio_language") or None,
+            egress_blocked=egress_blocked,
+            egress_event=lambda name, status, reason: record_egress_event(task_id, name, status, reason),
         )
         if not filename or not os.path.exists(filename):
             raise RuntimeError("Download finished without output file")
@@ -914,7 +959,14 @@ def process_remote_media(task_id: str, url: str, quality: str = "720", download_
         else:
             remove_active_marker(active_marker)
     except Exception as exc:
-        if is_youtube_url(url) and is_youtube_bot_check(exc):
+        if isinstance(exc, youtube_egress.YouTubeEgressError):
+            # Every egress this node has failed: the exits that answered were
+            # already recorded through egress_event; let another node try.
+            if exc.all_blocked:
+                mark_youtube_blocked(task_id)
+            if hand_off_youtube(task_id, "worker.process_remote_media", url, **job_kwargs):
+                return
+        elif is_youtube_url(url) and is_youtube_bot_check(exc):
             mark_youtube_blocked(task_id)
             if hand_off_youtube(task_id, "worker.process_remote_media", url, **job_kwargs):
                 return

@@ -8,6 +8,7 @@ import builtins
 
 from asr_routing import DEFAULT_WHISPER_MODEL, asr_engine_for_language, normalize_language, normalize_whisper_model
 from media_urls import is_threads_url, is_youtube_url, pornhub_domain
+import youtube_egress
 
 def safe_print(*args, **kwargs):
     try:
@@ -409,7 +410,9 @@ def _private_cookie_copy(path):
         return path
 
 
-def download_media(url, output_path='downloads', quality='720', media_type='video', structured=True, model_size='base', progress_callback=None, metadata_callback=None, check_cancel=None, audio_language=None, filename_prefix=''):
+def download_media(url, output_path='downloads', quality='720', media_type='video', structured=True, model_size='base', progress_callback=None, metadata_callback=None, check_cancel=None, audio_language=None, filename_prefix='', egress_blocked=None, egress_event=None):
+    """Download one URL.  ``egress_blocked``/``egress_event`` let a worker share
+    YouTube block state between jobs (see ``youtube_egress``)."""
     if not os.path.exists(output_path):
         os.makedirs(output_path)
 
@@ -507,9 +510,9 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
     # preferred runtime, node is the fallback (yt-dlp needs node >= 22).
     js_runtimes = [item.strip() for item in os.getenv('YT_DLP_JS_RUNTIME', 'deno,node').split(',') if item.strip()]
     proxy = os.getenv('YT_DLP_PROXY')  # e.g. socks5://127.0.0.1:1080 or http://host:port
-    # Optional proxy used only for YouTube, e.g. a SOCKS tunnel through a node
-    # whose IP YouTube does not bot-check. Other sites keep the direct route.
-    youtube_proxy = os.getenv('YT_DLP_YOUTUBE_PROXY')
+    # YouTube may answer the node's own IP with a bot check. deploy/phdownloader-yt-tunnel
+    # provides SOCKS exits through other PHD nodes; download_media tries them in
+    # order and falls over on a bot check, 403, 429 or a network timeout.
     fragment_concurrency_raw = os.getenv('YT_DLP_CONCURRENT_FRAGMENT_DOWNLOADS', '4')
     try:
         fragment_concurrency = int(fragment_concurrency_raw)
@@ -629,7 +632,6 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
         'cookiefile': active_cookie_file,
         'js_runtimes': {runtime: {} for runtime in js_runtimes} or None,
         'remote_components': ['ejs:github'],
-        'proxy': (youtube_proxy if is_youtube and youtube_proxy else proxy) or None,
     }
 
     # Audio track: the chosen dub (exact language, then the same base
@@ -745,99 +747,157 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
             else:
                 ydl_opts['format'] = 'best'
 
+    if is_youtube:
+        egress_candidates = youtube_egress.load(blocked=egress_blocked)
+    else:
+        egress_candidates = [youtube_egress.Egress("direct", proxy)]
+
     info = None
     ydl_instance = None
-    retry_without_cookies = False
-    for attempt in range(3):
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                ydl_instance = ydl
-                requested_formats = info.get('requested_formats') or []
-                if requested_formats:
-                    selected = "+".join(str(item.get("format_id")) for item in requested_formats if item.get("format_id"))
-                else:
-                    selected = str(info.get("format_id") or "unknown")
-                msg = f"Selected format: {selected}, ext={info.get('ext')}"
-                print(msg)
-                if progress_callback:
-                    progress_callback({'type': 'status', 'msg': msg})
-                break
-        except Exception as e:
-            error_str = str(e)
-            lower_error = error_str.lower()
-            if attempt == 0 and ydl_opts.get('impersonate') and ('Impersonate target' in error_str or 'curl_cffi' in error_str):
-                print("WARNING: Impersonation is not available on this system. Retrying without impersonation...")
-                if progress_callback:
-                    progress_callback({'type': 'status', 'msg': "WARNING: Impersonation not supported. Retrying..."})
-                ydl_opts['impersonate'] = None
-                continue
-            if (
-                is_youtube
-                and not retry_without_cookies
-                and (
-                    'cookies are no longer valid' in lower_error
-                    or 'failed to extract any player response' in lower_error
-                    or 'http error 403' in lower_error
-                )
-                and (ydl_opts.get('cookiefile') or ydl_opts.get('cookiesfrombrowser'))
-            ):
-                print("WARNING: YouTube cookies appear invalid. Retrying without cookies...")
-                if progress_callback:
-                    progress_callback({'type': 'status', 'msg': "WARNING: YouTube cookies appear invalid. Retrying without cookies..."})
-                ydl_opts['cookiefile'] = None
-                ydl_opts['cookiesfrombrowser'] = None
-                ydl_opts['extractor_args'] = {'youtube': {}}
-                retry_without_cookies = True
-                continue
-            if (
-                is_youtube
-                and attempt < 2
-                and ('failed to extract any player response' in lower_error or 'failed to parse json' in lower_error)
-            ):
-                delay = 2 * (attempt + 1)
-                print(f"WARNING: Transient YouTube extraction failure. Retrying in {delay}s...")
-                if progress_callback:
-                    progress_callback({'type': 'status', 'msg': f"WARNING: Transient YouTube extraction failure. Retrying in {delay}s..."})
-                time.sleep(delay)
-                continue
-            
-            # General cleanup try for any partial files
-            pass
-            
-            error_msg = f"{error_str}"
-            if not error_msg.strip():
-                error_msg = f"Unknown Error: {type(e).__name__}"
-            
-            # Provide helpful hints for common errors
-            if is_youtube and ('confirm you' in error_msg and 'not a bot' in error_msg):
-                error_msg = (
-                    "YouTube rejected this server's IP (\"Sign in to confirm you're not a bot\").\n"
-                    "Process YouTube on nodes YouTube accepts (RQ_YOUTUBE_QUEUE_NAME) or provide fresh cookies.txt."
-                )
-            elif 'HTTP Error 403' in error_msg or 'Forbidden' in error_msg:
-                if is_ph:
-                    error_msg = (
-                        "HTTP Error 403: PornHub requires browser cookies for access.\n"
-                        "Set YT_DLP_COOKIES_BROWSER=chrome (or firefox) in your .env file, "
-                        "or export cookies to cookies.txt and set YT_DLP_COOKIE_FILE=cookies.txt"
-                    )
-                elif is_youtube:
-                    error_msg = (
-                        "HTTP Error 403: YouTube refused the media stream.\n"
-                        "Usually yt-dlp is outdated (YouTube changes often): update it with "
-                        "pip install -U --pre 'yt-dlp[default,curl-cffi]'. If it persists, refresh cookies.txt."
-                    )
-            
-            full_tb = traceback.format_exc()
-            print(f"DOWNLOAD EXCEPTION CAUGHT:\n{full_tb}")
-            
+    failures = {}
+    last_error = ""
+    for index, egress in enumerate(egress_candidates):
+        is_last = index == len(egress_candidates) - 1
+        ydl_opts['proxy'] = egress.proxy
+        if egress.proxy and not youtube_egress.probe(egress.proxy):
+            failures[egress.name] = "tunnel-down"
+            last_error = f"{egress.label}: SOCKS tunnel is not listening"
+            msg = f"YouTube egress {egress.label}: tunnel is down; trying the next egress"
+            print(msg)
             if progress_callback:
-                progress_callback({'type': 'status', 'msg': f"ERROR: {error_msg}"})
-                progress_callback({'type': 'status', 'msg': "Check server console for full traceback."})
-            # Propagate the extractor error to the RQ job. Returning None masks
-            # the actual cause with the misleading "without output file" error.
-            raise RuntimeError(error_msg) from e
+                progress_callback({'type': 'status', 'msg': msg})
+            if egress_event:
+                egress_event(egress.name, "down", "tunnel-down")
+            continue
+        if is_youtube and len(egress_candidates) > 1:
+            msg = f"YouTube egress: {egress.label}"
+            print(msg)
+            if progress_callback:
+                progress_callback({'type': 'status', 'msg': msg})
+        retry_without_cookies = False
+        fatal = False
+        for attempt in range(3):
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    ydl_instance = ydl
+                    requested_formats = info.get('requested_formats') or []
+                    if requested_formats:
+                        selected = "+".join(str(item.get("format_id")) for item in requested_formats if item.get("format_id"))
+                    else:
+                        selected = str(info.get("format_id") or "unknown")
+                    msg = f"Selected format: {selected}, ext={info.get('ext')}"
+                    print(msg)
+                    if progress_callback:
+                        progress_callback({'type': 'status', 'msg': msg})
+                    break
+            except Exception as e:
+                error_str = str(e)
+                lower_error = error_str.lower()
+                reason = youtube_egress.blocked_reason(e) if is_youtube else None
+                if reason:
+                    # This exit is blocked: do not spend the remaining attempts
+                    # on it, move to the next candidate right away.
+                    failures[egress.name] = reason
+                    last_error = f"{egress.label}: {reason}: {error_str}"
+                    msg = f"YouTube egress {egress.label} answered {reason}; trying the next egress"
+                    print(msg)
+                    if progress_callback:
+                        progress_callback({'type': 'status', 'msg': msg})
+                    if egress_event and is_youtube:
+                        egress_event(egress.name, "blocked" if youtube_egress.is_policy(reason) else "down", reason)
+                    info = None
+                    break
+                if attempt == 0 and ydl_opts.get('impersonate') and ('Impersonate target' in error_str or 'curl_cffi' in error_str):
+                    print("WARNING: Impersonation is not available on this system. Retrying without impersonation...")
+                    if progress_callback:
+                        progress_callback({'type': 'status', 'msg': "WARNING: Impersonation not supported. Retrying..."})
+                    ydl_opts['impersonate'] = None
+                    continue
+                if (
+                    is_youtube
+                    and not retry_without_cookies
+                    and (
+                        'cookies are no longer valid' in lower_error
+                        or 'failed to extract any player response' in lower_error
+                        or 'http error 403' in lower_error
+                    )
+                    and (ydl_opts.get('cookiefile') or ydl_opts.get('cookiesfrombrowser'))
+                ):
+                    print("WARNING: YouTube cookies appear invalid. Retrying without cookies...")
+                    if progress_callback:
+                        progress_callback({'type': 'status', 'msg': "WARNING: YouTube cookies appear invalid. Retrying without cookies..."})
+                    ydl_opts['cookiefile'] = None
+                    ydl_opts['cookiesfrombrowser'] = None
+                    ydl_opts['extractor_args'] = {'youtube': {}}
+                    retry_without_cookies = True
+                    continue
+                if (
+                    is_youtube
+                    and attempt < 2
+                    and ('failed to extract any player response' in lower_error or 'failed to parse json' in lower_error)
+                ):
+                    delay = 2 * (attempt + 1)
+                    print(f"WARNING: Transient YouTube extraction failure. Retrying in {delay}s...")
+                    if progress_callback:
+                        progress_callback({'type': 'status', 'msg': f"WARNING: Transient YouTube extraction failure. Retrying in {delay}s..."})
+                    time.sleep(delay)
+                    continue
+
+                error_msg = f"{error_str}"
+                if not error_msg.strip():
+                    error_msg = f"Unknown Error: {type(e).__name__}"
+
+                # Provide helpful hints for common errors
+                if is_youtube and ('confirm you' in error_msg and 'not a bot' in error_msg):
+                    error_msg = (
+                        "YouTube rejected this server's IP (\"Sign in to confirm you're not a bot\").\n"
+                        "All configured YouTube egress candidates failed; check the tunnels "
+                        "(YT_DLP_YOUTUBE_PROXIES) or provide fresh cookies.txt."
+                    )
+                elif 'HTTP Error 403' in error_msg or 'Forbidden' in error_msg:
+                    if is_ph:
+                        error_msg = (
+                            "HTTP Error 403: PornHub requires browser cookies for access.\n"
+                            "Set YT_DLP_COOKIES_BROWSER=chrome (or firefox) in your .env file, "
+                            "or export cookies to cookies.txt and set YT_DLP_COOKIE_FILE=cookies.txt"
+                        )
+                    elif is_youtube:
+                        error_msg = (
+                            "HTTP Error 403: YouTube refused the media stream.\n"
+                            "Usually yt-dlp is outdated (YouTube changes often): update it with "
+                            "pip install -U --pre 'yt-dlp[default,curl-cffi]'. If it persists, refresh cookies.txt."
+                        )
+
+                full_tb = traceback.format_exc()
+                print(f"DOWNLOAD EXCEPTION CAUGHT (egress={egress.name}):\n{full_tb}")
+
+                failures[egress.name] = "error"
+                last_error = error_msg
+                if progress_callback and is_last:
+                    progress_callback({'type': 'status', 'msg': f"ERROR: {error_msg}"})
+                    progress_callback({'type': 'status', 'msg': "Check server console for full traceback."})
+                info = None
+                # This is the job, not the exit, so trying another exit would
+                # only repeat the same error.
+                fatal = True
+                break
+        if info is not None:
+            if egress_event and is_youtube:
+                egress_event(egress.name, "ok", "")
+            break
+        if fatal:
+            break
+
+    if info is None:
+        if is_youtube:
+            # Propagate to the RQ job so the worker can mark the exits that
+            # answered and hand the job to another node (bounded by
+            # YOUTUBE_MAX_HANDOFFS). Returning None would mask the cause.
+            raise youtube_egress.YouTubeEgressError(egress_candidates, failures, last_error)
+        # Propagate the extractor error to the RQ job. Returning None masks
+        # the actual cause with the misleading "without output file" error.
+        raise RuntimeError(last_error or "Download failed")
 
     if info and ydl_instance:
         if metadata_callback:

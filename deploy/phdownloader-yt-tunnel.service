@@ -1,17 +1,23 @@
-# SOCKS5 tunnel for YouTube traffic through a node YouTube accepts.
-# On the proxy node: create a user with a nologin shell and authorize this
-# node's key with: restrict,port-forwarding,command="/usr/sbin/nologin" <key>
-# On this node: set YT_DLP_YOUTUBE_PROXY=socks5://127.0.0.1:1080 in .env.
-# bash wraps ssh because SELinux (AlmaLinux) denies init_t executing ssh directly.
+# SOCKS tunnels for YouTube traffic through other PHD nodes.
+# A node lists at least two peers in YT_TUNNEL_PEERS (never itself) and points
+# YT_DLP_YOUTUBE_PROXIES at the matching local ports; downloader.py tries them
+# in order and falls over on a bot check, 403, 429 or a timeout.
+# Install with deploy/setup.sh; it renders /opt/phdownloader to the checkout
+# path and installs phd-yt-tunnel.sh to /usr/local/sbin.
 [Unit]
-Description=SOCKS tunnel for phdownloader YouTube traffic
+Description=phdownloader YouTube SOCKS tunnels
 After=network-online.target
 Wants=network-online.target
+ConditionPathExists=/root/.ssh/phd_yt_tunnel
 
 [Service]
-ExecStart=/bin/bash -c "exec /usr/bin/ssh -N -D 127.0.0.1:1080 -i /root/.ssh/phd_yt_tunnel -o UserKnownHostsFile=/root/.ssh/phd_yt_tunnel_known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 phdtunnel@81.88.23.239"
+Type=simple
+# bash wraps ssh because SELinux (AlmaLinux) denies init_t executing ssh directly.
+ExecStart=/bin/bash /usr/local/sbin/phd-yt-tunnel.sh start
+Environment=PHD_DIR=/opt/phdownloader
 Restart=always
 RestartSec=5
+Environment=PYTHONUNBUFFERED=1
 
 [Install]
 WantedBy=multi-user.target

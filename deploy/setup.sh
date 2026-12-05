@@ -3,11 +3,22 @@
 # system packages, a Python virtual environment, a private Redis instance, the
 # configuration file and the systemd services. Run from the repository:
 #
-#   sudo ./deploy/setup.sh
+#   sudo ./deploy/setup.sh                # API + worker
+#   sudo ./deploy/setup.sh --worker-only  # worker only (cluster nodes)
 #
 # Re-running is safe: existing .env values, the virtual environment and the
 # Redis password are kept.
 set -euo pipefail
+
+ROLE=full
+for arg in "$@"; do
+  case "$arg" in
+    --worker-only) ROLE=worker ;;
+    --api-only) ROLE=api ;;
+    -h|--help) echo "usage: $0 [--worker-only|--api-only]"; exit 0 ;;
+    *) echo "unknown option: $arg" >&2; exit 2 ;;
+  esac
+done
 
 if [ "${EUID:-$(id -u)}" -ne 0 ]; then
   echo "Error: run as root, e.g. sudo ./deploy/setup.sh" >&2
@@ -23,7 +34,7 @@ DEFAULT_REDIS_PORT=6380
 
 log() { printf '\n=== %s ===\n' "$*"; }
 die() { echo "Error: $*" >&2; exit 1; }
-env_value() { grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- || true; }
+env_value() { grep -E "^$1=" "$ENV_FILE" | head -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true; }
 install_unit() { sed "s#/opt/phdownloader#${PROJECT_DIR}#g" "$PROJECT_DIR/deploy/$1" >"/etc/systemd/system/$1"; chmod 644 "/etc/systemd/system/$1"; }
 
 # ---------------------------------------------------------------------------
@@ -243,14 +254,53 @@ if systemctl cat phdownloader >/dev/null 2>&1; then
 fi
 
 systemctl daemon-reload
-systemctl enable phdownloader-api phdownloader-worker
-systemctl restart phdownloader-api phdownloader-worker
+
+# ---------------------------------------------------------------------------
+# 5b. YouTube egress tunnels
+# ---------------------------------------------------------------------------
+log "YouTube tunnels"
+install -m 755 "$PROJECT_DIR/deploy/phd-yt-tunnel.sh" /usr/local/sbin/phd-yt-tunnel.sh
+# Every node can serve as an exit for the others: restricted key only, no shell.
+if ! getent passwd phdtunnel >/dev/null 2>&1; then
+  useradd --system --create-home --home-dir /home/phdtunnel --shell /usr/sbin/nologin phdtunnel
+  echo "Created the phdtunnel account for incoming YouTube tunnels"
+fi
+install -d -m 700 -o phdtunnel -g phdtunnel /home/phdtunnel/.ssh
+touch /home/phdtunnel/.ssh/authorized_keys
+chmod 600 /home/phdtunnel/.ssh/authorized_keys
+chown phdtunnel:phdtunnel /home/phdtunnel/.ssh/authorized_keys
+for unit in phdownloader-yt-tunnel.service phdownloader-yt-tunnel-health.service \
+  phdownloader-yt-tunnel-health.timer; do
+  install_unit "$unit"
+done
+if [ -n "$(env_value YT_TUNNEL_PEERS)" ]; then
+  PHD_DIR="$PROJECT_DIR" /usr/local/sbin/phd-yt-tunnel.sh key >/dev/null
+  systemctl enable --now phdownloader-yt-tunnel-health.timer
+  systemctl enable phdownloader-yt-tunnel
+  systemctl restart phdownloader-yt-tunnel || echo "Warning: YouTube tunnels did not start; add this node's key to its peers (see README 'YouTube egress')."
+  echo "YouTube egress: $(env_value YT_TUNNEL_PEERS)"
+else
+  systemctl disable --now phdownloader-yt-tunnel phdownloader-yt-tunnel-health.timer 2>/dev/null || true
+  echo "YT_TUNNEL_PEERS is empty: YouTube tunnels are installed but disabled."
+fi
+
+if [ "$ROLE" = worker ]; then
+  systemctl disable --now phdownloader-api 2>/dev/null || true
+  systemctl enable phdownloader-worker
+  systemctl restart phdownloader-worker
+elif [ "$ROLE" = api ]; then
+  systemctl enable phdownloader-api
+  systemctl restart phdownloader-api
+else
+  systemctl enable phdownloader-api phdownloader-worker
+  systemctl restart phdownloader-api phdownloader-worker
+fi
 systemctl enable --now phdownloader-ytdlp-update.timer
 
 # ---------------------------------------------------------------------------
 # 6. fail2ban (bans direct connections to the API port)
 # ---------------------------------------------------------------------------
-if command -v fail2ban-client >/dev/null 2>&1 && systemctl cat fail2ban >/dev/null 2>&1; then
+if [ "$ROLE" != worker ] && command -v fail2ban-client >/dev/null 2>&1 && systemctl cat fail2ban >/dev/null 2>&1; then
   log "fail2ban"
   install -m 644 "$PROJECT_DIR/deploy/fail2ban-filter.conf" /etc/fail2ban/filter.d/phdownloader.conf
   sed "s#^port = .*#port = ${APP_PORT}#" "$PROJECT_DIR/deploy/fail2ban-jail.conf" >/etc/fail2ban/jail.d/phdownloader.conf
@@ -265,20 +315,25 @@ fi
 # 7. Verification
 # ---------------------------------------------------------------------------
 log "Verification"
-for unit in phdownloader-api phdownloader-worker; do
+units=phdownloader-worker
+[ "$ROLE" = worker ] || units="phdownloader-api $units"
+for unit in $units; do
   if systemctl is-active --quiet "$unit"; then echo "$unit: active"; else echo "$unit: NOT active (journalctl -u $unit -n 50)"; fi
 done
-
-healthy=no
-for _ in $(seq 1 30); do
-  if "$VENV_DIR/bin/python" - "$APP_PORT" <<'PY' 2>/dev/null
+if [ "$ROLE" != worker ]; then
+  healthy=no
+  for _ in $(seq 1 30); do
+    if "$VENV_DIR/bin/python" - "$APP_PORT" <<'PY' 2>/dev/null
 import json, sys, urllib.request
 with urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/health", timeout=3) as response:
     sys.exit(0 if response.status == 200 and json.load(response).get("status") == "ok" else 1)
 PY
-  then healthy=yes; break; fi
-  sleep 2
-done
+    then healthy=yes; break; fi
+    sleep 2
+  done
+else
+  healthy=yes
+fi
 
 echo
 if [ "$healthy" = yes ]; then
@@ -288,6 +343,7 @@ else
 fi
 cat <<EOF
 
+  Role:    ${ROLE}
   Web UI:  http://<this-server>:${APP_PORT}/
   Health:  http://127.0.0.1:${APP_PORT}/health
   Logs:    journalctl -u phdownloader-api -f   /   journalctl -u phdownloader-worker -f
@@ -299,6 +355,9 @@ Next steps:
   * Telegram publishing: fill TELEGRAM_* in ${ENV_FILE}, run
     ./venv/bin/python telegram_auth.py request-code, then complete-code once
     and add phdownloader-telegram to RQ_WORKER_QUEUES on this node only.
+  * YouTube egress: add this node's /root/.ssh/phd_yt_tunnel.pub to the
+    phdtunnel account of every peer in YT_TUNNEL_PEERS and run
+    /usr/local/sbin/phd-yt-tunnel.sh check — see README "YouTube egress".
   * Several servers: one central Redis and one shared SHARED_STORAGE_ROOT for
     every node — see README "Cluster".
 EOF

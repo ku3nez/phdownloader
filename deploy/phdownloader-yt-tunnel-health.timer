@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic YouTube tunnel health check for phdownloader
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+Persistent=true
+Unit=phdownloader-yt-tunnel-health.service
+
+[Install]
+WantedBy=timers.target

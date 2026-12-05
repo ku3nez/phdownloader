@@ -7,6 +7,7 @@ import re
 import yt_dlp
 
 from media_urls import is_youtube_url
+import youtube_egress
 
 try:
     from yt_dlp.networking.impersonate import ImpersonateTarget
@@ -46,8 +47,6 @@ def _cookie_copy(path):
 def _options(url, flat):
     cookie_file = os.getenv("YT_DLP_COOKIE_FILE") or "cookies.txt"
     js_runtimes = [item.strip() for item in os.getenv("YT_DLP_JS_RUNTIME", "deno,node").split(",") if item.strip()]
-    proxy = os.getenv("YT_DLP_PROXY")
-    youtube_proxy = os.getenv("YT_DLP_YOUTUBE_PROXY")
     youtube = is_youtube_url(url)
     options = {
         "quiet": True,
@@ -59,7 +58,6 @@ def _options(url, flat):
         "cookiefile": _cookie_copy(cookie_file) if os.path.exists(cookie_file) else None,
         "js_runtimes": {runtime: {} for runtime in js_runtimes} or None,
         "remote_components": ["ejs:github"],
-        "proxy": (youtube_proxy if youtube and youtube_proxy else proxy) or None,
         "impersonate": ImpersonateTarget.from_str("chrome") if ImpersonateTarget and youtube else None,
     }
     if flat:
@@ -69,8 +67,9 @@ def _options(url, flat):
     return options
 
 
-def _extract(url, flat):
+def _extract_once(url, flat, proxy):
     options = _options(url, flat)
+    options["proxy"] = proxy
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
             return ydl.extract_info(url, download=False)
@@ -80,6 +79,28 @@ def _extract(url, flat):
             with yt_dlp.YoutubeDL(options) as ydl:
                 return ydl.extract_info(url, download=False)
         raise
+
+
+def _extract(url, flat):
+    """Extract metadata, using the same YouTube egress fallback as downloads."""
+    if not is_youtube_url(url):
+        return _extract_once(url, flat, os.getenv("YT_DLP_PROXY"))
+    candidates = youtube_egress.load()
+    failures = {}
+    last = None
+    for egress in candidates:
+        if egress.proxy and not youtube_egress.probe(egress.proxy):
+            failures[egress.name] = "tunnel-down"
+            continue
+        try:
+            return _extract_once(url, flat, egress.proxy)
+        except Exception as exc:
+            reason = youtube_egress.blocked_reason(exc)
+            if not reason:
+                raise
+            failures[egress.name] = reason
+            last = exc
+    raise youtube_egress.YouTubeEgressError(candidates, failures, str(last) if last else "")
 
 
 def audio_tracks(info):
