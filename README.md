@@ -115,7 +115,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `RQ_TELEGRAM_QUEUE_NAME` | `phdownloader-telegram` | Dedicated queue for Telegram publication. Assign it to exactly one node that holds the Telegram account session. |
 | `NODE_DISPLAY_NAME` | hostname | Short node name shown in task logs and in the per-chunk progress bars. |
 | `RQ_WORKER_PROCESSES` | `1` | Worker processes started by the systemd worker unit. |
-| `RQ_WORKER_QUEUES` | `phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube` | Queues consumed by the systemd worker unit. Add `phdownloader-telegram` only on the publishing node; drop queue names on nodes that must not take those jobs. |
+| `RQ_WORKER_QUEUES` | `phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube` | Queues consumed by the systemd worker unit. Add `phdownloader-telegram` only on the publishing node; drop queue names on nodes that must not take those jobs. Drop `phdownloader-transcript` on hosts that run the VPN or have less than about 5 GB of RAM: each recognition chunk loads a ~2 GB ASR model per worker process. |
 | `ASR_FAST_ENGINES` | `gigaam,parakeet` | Non-Whisper engines in use. Remove one (or set empty) to send its languages back to Whisper. |
 | `ASR_GIGAAM_MODEL` | `gigaam-v3-e2e-rnnt` | onnx-asr model used for Russian. |
 | `ASR_PARAKEET_MODEL` | `nemo-parakeet-tdt-0.6b-v3` | onnx-asr model used for English and other Parakeet languages. |
