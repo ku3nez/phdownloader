@@ -1,0 +1,8 @@
+[Unit]
+Description=Report newer ASR models and packages for phdownloader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/phdownloader/venv/bin/python /opt/phdownloader/scripts/check_updates.py --notify

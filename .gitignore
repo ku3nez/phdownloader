@@ -17,3 +17,6 @@ venv/
 
 # Local configuration with secrets
 .env
+
+# DSH context-guard compaction ledger
+HANDOVER.md

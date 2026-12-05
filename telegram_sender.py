@@ -236,5 +236,28 @@ async def _publish_video_async(file_path: str) -> int:
                 pass
 
 
+async def _send_text_async(text: str) -> int:
+    from telethon import TelegramClient
+
+    api_id, api_hash, target_chat_id, session_path = _settings()
+    session_parent = os.path.dirname(session_path)
+    if session_parent:
+        os.makedirs(session_parent, exist_ok=True)
+    client = TelegramClient(session_path, api_id, api_hash)
+    await client.connect()
+    try:
+        if not await client.is_user_authorized():
+            raise RuntimeError("Telegram account is not authorized; complete telegram_auth.py first")
+        message = await client.send_message(target_chat_id, text)
+        return int(message.id)
+    finally:
+        await client.disconnect()
+
+
+def send_message(text: str) -> int:
+    """Send one plain text message to the configured target chat."""
+    return asyncio.run(_send_text_async(text))
+
+
 def publish_video(file_path: str) -> int:
     return asyncio.run(_publish_video_async(file_path))

@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily ASR model and package update check for phdownloader
+
+[Timer]
+OnCalendar=*-*-* 05:37
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

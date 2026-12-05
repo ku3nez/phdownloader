@@ -166,6 +166,13 @@ fi
 if [ -f "$PROJECT_DIR/requirements.txt" ]; then
   "$VENV_DIR/bin/pip" install -q -r "$PROJECT_DIR/requirements.txt"
 fi
+# GigaAM v4 support is not in a released onnx-asr yet; pin the commit that adds
+# it. Build dependencies are installed explicitly because the pinned install
+# runs without build isolation (the wheel builds its ONNX preprocessors).
+"$VENV_DIR/bin/pip" install -q numpy onnx onnxscript "hatchling>=1.32.4" hatch-vcs
+"$VENV_DIR/bin/pip" install -q --no-build-isolation \
+  "onnx-asr[cpu,hub] @ git+https://github.com/istupakov/onnx-asr.git@4367c5b3f93b39f7fe9a922c41c82620beacd8f1"
+"$VENV_DIR/bin/python" -c 'import onnx_asr, importlib.metadata as m; print("onnx-asr", m.version("onnx-asr"))'
 # YouTube breaks older extractors quickly; the nightly build carries fixes first.
 "$VENV_DIR/bin/pip" install -q -U --pre "yt-dlp[default,curl-cffi]"
 "$VENV_DIR/bin/python" -c 'import sys, yt_dlp; assert sys.version_info >= (3, 11); print(f"Python {sys.version.split()[0]}, yt-dlp {yt_dlp.version.__version__}")'
@@ -238,6 +245,12 @@ for unit in phdownloader-api.service phdownloader-worker.service \
   phdownloader-ytdlp-update.service phdownloader-ytdlp-update.timer; do
   install_unit "$unit"
 done
+# The update report runs where the Telegram session lives (the API node).
+if [ "$ROLE" != worker ]; then
+  for unit in phdownloader-updates-check.service phdownloader-updates-check.timer; do
+    install_unit "$unit"
+  done
+fi
 touch /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
 chmod 640 /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
 
@@ -312,6 +325,9 @@ else
   systemctl restart phdownloader-api phdownloader-worker
 fi
 systemctl enable --now phdownloader-ytdlp-update.timer
+if [ "$ROLE" != worker ]; then
+  systemctl enable --now phdownloader-updates-check.timer
+fi
 
 # ---------------------------------------------------------------------------
 # 6. fail2ban (bans direct connections to the API port)

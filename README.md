@@ -21,7 +21,7 @@ A web application for downloading media and creating transcripts. Flask accepts 
 ### Transcription
 
 - **Audio or video transcription:** accepts a remote media URL or an uploaded media file.
-- **Language-routed recognition:** Russian is transcribed with GigaAM v3 and English (and Parakeet's other European languages) with NVIDIA Parakeet TDT v3, both on ONNX Runtime and several times faster than Whisper on CPU. Belarusian and all other languages use Faster Whisper (`small` or `turbo`). The language is chosen in the UI or detected once per task.
+- **Language-routed recognition:** Russian is transcribed with GigaAM v4 and English (and Parakeet's other European languages) with NVIDIA Parakeet TDT v3, both on ONNX Runtime and several times faster than Whisper on CPU. Belarusian and all other languages use Faster Whisper; `turbo` is the default because accuracy matters more than CPU time there (`small` remains selectable). The language is chosen in the UI or detected once per task.
 - **Speaker separation (optional):** each worker extracts voice fingerprints (WeSpeaker ResNet34) from its chunk; the final step clusters them over the whole recording (spectral clustering into 12 groups, then groups with similar average voices are merged, so the number of speakers is found automatically; with a given number, near-identical groups of one person are still merged) so speaker numbers are consistent across nodes, assigns every word to a speaker and writes `[mm:ss] Speaker N: …` lines. The number of speakers can be given or detected. After completion the UI lets you replace “Speaker N” with names, pre-filled where the conversation reveals them: self-introductions, a guest being introduced, or one speaker addressing another by name. Russian names are recognised with pymorphy3 morphology (an address uses the nominative, so “Анна, скажите…” counts while “деда, Петра Ивановича” does not); every suggestion shows the quote it came from.
 - **Stage directions (for fun):** with speaker separation, an optional mode adds remarks like “Speaker 2 (irritably, raising their voice): …”. Each segment's loudness and the emotion of the voice (GigaAM-Emo, exported to int8 ONNX at `${SHARED_STORAGE_ROOT}/models/gigaam-emo.int8.onnx`) are compared with the speaker's usual manner, together with speech rate and text cues (swearing, imperatives, questions).
 - **Readable paragraphs:** transcripts are written as paragraphs (new paragraph on a speaker change, a pause over 2 s, or past ~600 characters at a sentence end) with one timestamp each; a speaker never changes mid-phrase, hesitation sounds (“э-э”, “м-м”) are dropped and a short “угу”/“да” inside someone else's monologue does not split it.
@@ -117,7 +117,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `RQ_WORKER_PROCESSES` | `1` | Worker processes started by the systemd worker unit. |
 | `RQ_WORKER_QUEUES` | `phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube` | Queues consumed by the systemd worker unit. Add `phdownloader-telegram` only on the publishing node; drop queue names on nodes that must not take those jobs. Drop `phdownloader-transcript` on hosts that run the VPN or have less than about 5 GB of RAM: each recognition chunk loads a ~2 GB ASR model per worker process. |
 | `ASR_FAST_ENGINES` | `gigaam,parakeet` | Non-Whisper engines in use. Remove one (or set empty) to send its languages back to Whisper. |
-| `ASR_GIGAAM_MODEL` | `gigaam-v3-e2e-rnnt` | onnx-asr model used for Russian. |
+| `ASR_GIGAAM_MODEL` | `gigaam-v4-e2e-rnnt` | onnx-asr model used for Russian. GigaAM v4 support is not in a released onnx-asr yet, so `deploy/setup.sh` installs a pinned commit from GitHub. |
 | `ASR_PARAKEET_MODEL` | `nemo-parakeet-tdt-0.6b-v3` | onnx-asr model used for English and other Parakeet languages. |
 | `ASR_GIGAAM_QUANTIZATION` | unset | Set to `int8` to load quantized GigaAM weights (less memory, similar speed). |
 | `ASR_PARAKEET_QUANTIZATION` | `int8` | Parakeet weights; full precision (empty value) needs about 2.4 GB of RAM per process. |
@@ -184,6 +184,7 @@ API (the API unit is installed but left disabled). What it sets up:
 | Cluster allow-list | `phd-firewall.service` — Redis `6380`, API `5008` and GlusterFS `24007/24008/49152-60999` accept only `127.0.0.1`, Docker networks and the nodes in `deploy/phd-cluster-ips` |
 | Redis (single node) | `phdownloader-redis.service`, `/etc/redis/phdownloader.conf`, data in `/var/lib/redis-phdownloader` |
 | yt-dlp nightly update | `phdownloader-ytdlp-update.timer` (daily) |
+| ASR model and package updates | `phdownloader-updates-check.timer` (daily on the API node). `scripts/check_updates.py` compares installed packages and the Hugging Face revisions of the loaded models with upstream and posts the differences to the Telegram chat once. |
 | Access and service logs | `/var/log/phdownloader-api.log`, `/var/log/phdownloader-worker.log` (also `journalctl -u …`) |
 | Health check | `GET /health` returns `200 {"status":"ok","redis":true,"storage":true}` or `503` |
 

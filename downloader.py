@@ -56,7 +56,7 @@ def get_media_duration(file_path):
     return 0.0
 
 ASR_ONNX_MODELS = {
-    'gigaam': os.getenv('ASR_GIGAAM_MODEL', 'gigaam-v3-e2e-rnnt'),
+    'gigaam': os.getenv('ASR_GIGAAM_MODEL', 'gigaam-v4-e2e-rnnt'),
     'parakeet': os.getenv('ASR_PARAKEET_MODEL', 'nemo-parakeet-tdt-0.6b-v3'),
 }
 # Parakeet's full-precision weights need about 2.4 GB of RAM, so it defaults to

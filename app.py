@@ -27,7 +27,7 @@ from cluster_config import (
     TASKS_ROOT,
     TELEGRAM_PUBLICATION_TIMEOUT_SECONDS,
 )
-from asr_routing import FAST_ENGINES, normalize_language, normalize_whisper_model
+from asr_routing import DEFAULT_WHISPER_MODEL, FAST_ENGINES, normalize_language, normalize_whisper_model
 from media_urls import is_pornhub_url, is_youtube_url
 from task_store import RQ_WAITING_STATUSES, TaskStore
 import abuse_guard
@@ -206,6 +206,8 @@ def calculate_eta(task: dict | None) -> int | None:
         factor = 0.12
     elif task.get("model_size") == "small":
         factor = 0.6
+    elif task.get("model_size") == "turbo":
+        factor = 1.4
     else:
         factor = 1.5
     remaining_video_sec = total_duration * (1 - progress / 100.0)
@@ -403,7 +405,7 @@ def start_download():
         quality = request.json.get("quality", DEFAULT_VIDEO_QUALITY)
         download_type = request.json.get("download_type", "video")
         structured = request.json.get("structured", True)
-        model_size = request.json.get("model_size", "small")
+        model_size = request.json.get("model_size", DEFAULT_WHISPER_MODEL)
         language = request.json.get("language", "auto")
         diarize = request.json.get("diarize", False)
         remarks = request.json.get("remarks", False)
@@ -418,7 +420,7 @@ def start_download():
         quality = request.form.get("quality", DEFAULT_VIDEO_QUALITY)
         download_type = request.form.get("download_type", "video")
         structured = request.form.get("structured", "true").lower() == "true"
-        model_size = request.form.get("model_size", "small")
+        model_size = request.form.get("model_size", DEFAULT_WHISPER_MODEL)
         language = request.form.get("language", "auto")
         diarize = request.form.get("diarize", "false").lower() == "true"
         remarks = request.form.get("remarks", "false").lower() == "true"

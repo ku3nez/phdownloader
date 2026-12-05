@@ -27,7 +27,7 @@ from cluster_config import (
     TRANSCRIPTION_DISTRIBUTED_ENABLED,
     TRANSCRIPTION_MIN_DISTRIBUTED_SECONDS,
 )
-from asr_routing import asr_engine_for_language, normalize_language
+from asr_routing import DEFAULT_WHISPER_MODEL, asr_engine_for_language, normalize_language
 from media_urls import is_youtube_url
 from downloader import detect_language, download_media, get_media_duration, transcribe_with_whisper
 from task_store import TaskStore
@@ -605,7 +605,7 @@ def try_finalize_distributed_transcription(task_id: str) -> None:
 
 
 @with_task_heartbeat
-def process_uploaded_transcription(task_id: str, file_path: str, structured: bool = True, model_size: str = "small", server_only: bool = False) -> None:
+def process_uploaded_transcription(task_id: str, file_path: str, structured: bool = True, model_size: str = DEFAULT_WHISPER_MODEL, server_only: bool = False) -> None:
     store.set_status(task_id, "processing", worker_node=NODE_NAME)
     log_event(task_id, f"process_uploaded_transcription worker_node={NODE_NAME} file_path={file_path}")
     task_dir = os.path.dirname(file_path)
@@ -684,7 +684,7 @@ def process_transcription_chunk(task_id: str, chunk_id: str) -> None:
             audio_path=str(chunk["path"]),
             output_path=str(chunk["transcript_path"]),
             structured=False,
-            model_size=str(parent_task.get("model_size", "small")),
+            model_size=str(parent_task.get("model_size", DEFAULT_WHISPER_MODEL)),
             # Resolved once for the whole task; never re-detected per chunk.
             language=str(parent_task.get("asr_language") or parent_task.get("language") or "auto"),
             total_duration=float(chunk.get("duration", 0) or 0),
@@ -946,7 +946,7 @@ def process_playlist_item(task_id: str, chunk_id: str) -> None:
 
 
 @with_task_heartbeat
-def process_remote_media(task_id: str, url: str, quality: str = "720", download_type: str = "video", structured: bool = True, model_size: str = "small", server_only: bool = False) -> None:
+def process_remote_media(task_id: str, url: str, quality: str = "720", download_type: str = "video", structured: bool = True, model_size: str = DEFAULT_WHISPER_MODEL, server_only: bool = False) -> None:
     job_kwargs = dict(quality=quality, download_type=download_type, structured=structured,
                       model_size=model_size, server_only=server_only)
     if is_youtube_url(url) and youtube_blocked() and hand_off_youtube(task_id, "worker.process_remote_media", url, skip=True, **job_kwargs):

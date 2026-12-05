@@ -14,7 +14,7 @@ PARAKEET_LANGUAGES = frozenset({
 })
 FAST_ENGINES = ("gigaam", "parakeet")
 WHISPER_MODELS = ("small", "medium", "turbo", "large-v3")
-DEFAULT_WHISPER_MODEL = "small"
+DEFAULT_WHISPER_MODEL = "turbo"
 
 
 def enabled_fast_engines() -> set[str]:
