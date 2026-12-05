@@ -374,10 +374,34 @@ def split_audio_into_chunks(task_id: str, source_path: str, total_duration: floa
         pattern,
     ]
     log_event(task_id, f"split_audio ffmpeg_cmd={' '.join(cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(f"ffmpeg split failed: {result.stderr.strip() or result.stdout.strip()}")
-    log_event(task_id, f"split_audio completed stdout_len={len(result.stdout)} stderr_len={len(result.stderr)}")
+    expected_parts = max(1, math.ceil(total_duration / chunk_seconds)) if chunk_seconds else 1
+    log_event(task_id, f"split_audio started: cutting the recording into about {expected_parts} parts")
+    store.update_task(task_id, current_status=f"Splitting audio into parts... 0/{expected_parts}")
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    stop = threading.Event()
+
+    def watch_parts():
+        last = -1
+        while not stop.wait(5):
+            try:
+                done = sum(1 for name in os.listdir(chunks_dir) if name.lower().endswith(".wav"))
+            except OSError:
+                done = 0
+            if done != last:
+                last = done
+                message = f"Splitting audio into parts... {done}/{expected_parts}"
+                log_event(task_id, message)
+                store.update_task(task_id, current_status=message)
+
+    watcher = threading.Thread(target=watch_parts, daemon=True)
+    watcher.start()
+    try:
+        stdout, stderr = process.communicate()
+    finally:
+        stop.set()
+    if process.returncode != 0:
+        raise RuntimeError(f"ffmpeg split failed: {(stderr or stdout or '').strip()}")
+    log_event(task_id, f"split_audio completed stdout_len={len(stdout or '')} stderr_len={len(stderr or '')}")
 
     chunk_files = sorted(
         os.path.join(chunks_dir, name)
@@ -423,9 +447,13 @@ def resolve_task_language(task_id: str, file_path: str) -> str:
     if language == "auto":
         detected = normalize_language(task.get("detected_language"))
         if detected == "auto":
+            def report(message: str) -> None:
+                store.append_log(task_id, message)
+                store.update_task(task_id, current_status=message)
+
             store.update_task(task_id, current_status=friendly_status(task, "Detecting language"))
             try:
-                detected, probability, candidates = detect_language(file_path)
+                detected, probability, candidates = detect_language(file_path, progress=report)
                 top = ", ".join(f"{code} {prob:.2f}" for code, prob in candidates)
                 log_event(task_id, f"detected language={detected} probability={probability:.2f} candidates=[{top}]")
                 store.update_task(task_id, detected_language=detected, detected_language_probability=round(probability, 2))
@@ -956,11 +984,17 @@ def process_remote_media(task_id: str, url: str, quality: str = "720", download_
             audio_language=(store.get_task(task_id) or {}).get("audio_language") or None,
             egress_blocked=egress_blocked,
             egress_event=lambda name, status, reason: record_egress_event(task_id, name, status, reason),
+            # Whisper decodes the container itself; the MP3 step costs minutes
+            # on a multi-hour recording and shows no progress at all.
+            transcode_audio=(download_type != "transcript"),
         )
         if not filename or not os.path.exists(filename):
             raise RuntimeError("Download finished without output file")
 
         if download_type == "transcript":
+            # The download reached 100%; the recognition stages report their
+            # own progress and must not inherit the finished download's speed.
+            store.update_task(task_id, progress=0.0, details={})
             duration = get_media_duration(filename)
             if should_distribute(duration):
                 enqueue_distributed_transcription(task_id, filename, structured, model_size, server_only)

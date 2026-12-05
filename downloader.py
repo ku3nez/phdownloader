@@ -71,31 +71,151 @@ def asr_cpu_threads():
     return int(threads_env) if threads_env and threads_env.isdigit() else 2
 
 
-def detect_language(audio_path, max_seconds=300):
+def _clock(seconds):
+    """Short human readable duration: 4:06:29 or 12:05."""
+    seconds = max(0, int(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def _heartbeat(label, progress, stop_event, interval=10.0):
+    """Report that a slow step is still running where ffmpeg gives no progress."""
+    import threading
+
+    started = time.monotonic()
+
+    def run():
+        while not stop_event.wait(interval):
+            if not progress:
+                return
+            try:
+                progress(f"{label} ({int(time.monotonic() - started)}s elapsed)")
+            except Exception:
+                return
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+def _decode_audio_progress(audio_path, total_duration=0, progress_callback=None, check_cancel=None):
+    """Decode audio to 16 kHz mono float32 with a visible progress line.
+
+    faster_whisper's decode_audio() runs ffmpeg silently, so a multi-hour
+    recording spends minutes in "Preparing audio..." without one update.
+    """
+    import subprocess
+    import threading
+    import numpy as np
+
+    def report(message):
+        if progress_callback:
+            progress_callback({'type': 'status', 'msg': message})
+
+    cmd = [
+        'ffmpeg', '-nostdin', '-threads', '0', '-i', str(audio_path), '-vn',
+        '-f', 'f32le', '-ac', '1', '-ar', '16000', '-loglevel', 'error',
+        '-progress', 'pipe:2', '-',
+    ]
+    process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    total = float(total_duration or 0)
+    last_report = [0.0]
+    stderr_tail = []
+
+    def read_progress():
+        for raw in process.stderr:
+            line = raw.decode('utf-8', 'replace').strip()
+            if not line:
+                continue
+            if line.startswith('out_time_us='):
+                try:
+                    position = int(line.split('=', 1)[1]) / 1_000_000
+                except (ValueError, IndexError):
+                    continue
+                now = time.monotonic()
+                if now - last_report[0] < 2.0:
+                    continue
+                last_report[0] = now
+                if total > 0:
+                    report(f"Preparing audio: {_clock(position)} / {_clock(total)}")
+                else:
+                    report(f"Preparing audio... {_clock(position)} decoded")
+            else:
+                stderr_tail.append(line)
+                if len(stderr_tail) > 20:
+                    stderr_tail.pop(0)
+
+    reader = threading.Thread(target=read_progress, daemon=True)
+    reader.start()
+    buffer = bytearray()
+    try:
+        while True:
+            block = process.stdout.read(1 << 20)
+            if not block:
+                break
+            buffer.extend(block)
+            if check_cancel and check_cancel():
+                process.kill()
+                raise Exception("Transcription cancelled by user")
+        process.wait()
+    finally:
+        try:
+            process.stdout.close()
+        except OSError:
+            pass
+    reader.join(timeout=1)
+    if process.returncode != 0:
+        detail = stderr_tail[-1] if stderr_tail else f"exit code {process.returncode}"
+        raise RuntimeError(f"ffmpeg could not decode the audio: {detail}")
+    return np.frombuffer(buffer, dtype=np.float32)
+
+
+def detect_language(audio_path, max_seconds=300, progress=None):
     """Detect the spoken language with Whisper from the start of the media.
 
-    Returns (language, probability, top_candidates).
+    Returns (language, probability, top_candidates). ``progress`` receives
+    status strings so the UI is not silent while the model loads.
     """
     import subprocess
     import tempfile
+    import threading
     from faster_whisper import WhisperModel
     from faster_whisper.audio import decode_audio
+
+    def report(message):
+        if progress:
+            progress(message)
 
     fd, sample_path = tempfile.mkstemp(prefix='langdetect-', suffix='.wav')
     os.close(fd)
     try:
+        report("Detecting language: extracting a 5-minute sample...")
         subprocess.run(
             ['ffmpeg', '-y', '-v', 'error', '-i', audio_path, '-t', str(max_seconds), '-vn', '-ac', '1', '-ar', '16000', sample_path],
             check=True, capture_output=True, timeout=300,
         )
+        report("Detecting language: decoding the sample...")
         samples = decode_audio(sample_path, sampling_rate=16000)
     finally:
         try:
             os.remove(sample_path)
         except OSError:
             pass
-    model = WhisperModel(DEFAULT_WHISPER_MODEL, device='cpu', compute_type='int8', cpu_threads=asr_cpu_threads())
-    language, probability, candidates = model.detect_language(samples, vad_filter=True, language_detection_segments=4)
+    report("Detecting language: loading the Whisper model...")
+    stop = threading.Event()
+    _heartbeat("Detecting language: still loading the model", report, stop)
+    try:
+        model = WhisperModel(DEFAULT_WHISPER_MODEL, device='cpu', compute_type='int8', cpu_threads=asr_cpu_threads())
+    finally:
+        stop.set()
+    report("Detecting language: analysing the sample...")
+    stop = threading.Event()
+    _heartbeat("Detecting language: still analysing the sample", report, stop)
+    try:
+        language, probability, candidates = model.detect_language(samples, vad_filter=True, language_detection_segments=4)
+    finally:
+        stop.set()
     return language, float(probability), [(code, float(prob)) for code, prob in candidates[:3]]
 
 
@@ -186,7 +306,7 @@ def transcribe_with_whisper(audio_path, output_path, structured=True, model_size
         if language == 'auto':
             status("Detecting language...")
             try:
-                language, probability, candidates = detect_language(audio_path)
+                language, probability, candidates = detect_language(audio_path, progress=status)
                 top = ", ".join(f"{code} {prob:.2f}" for code, prob in candidates)
                 status(f"[ASR] Detected language '{language}' with probability {probability:.2f} ({top})")
             except Exception as e:
@@ -195,7 +315,12 @@ def transcribe_with_whisper(audio_path, output_path, structured=True, model_size
 
         # Load and decode audio to 16000Hz mono float32
         try:
-            audio_samples = decode_audio(audio_path, sampling_rate=16000)
+            audio_samples = _decode_audio_progress(
+                audio_path,
+                total_duration=total_duration,
+                progress_callback=progress_callback,
+                check_cancel=check_cancel,
+            )
 
             # Check peak amplitude and auto-amplify if too quiet
             peak = np.max(np.abs(audio_samples)) if len(audio_samples) > 0 else 0.0
@@ -410,7 +535,88 @@ def _private_cookie_copy(path):
         return path
 
 
-def download_media(url, output_path='downloads', quality='720', media_type='video', structured=True, model_size='base', progress_callback=None, metadata_callback=None, check_cancel=None, audio_language=None, filename_prefix='', egress_blocked=None, egress_event=None):
+def _download_staging_dir():
+    """Local scratch directory for one download.
+
+    yt-dlp writes the media stream block by block; when the destination is the
+    shared GlusterFS mount every block waits for the network filesystem and the
+    transfer stalls for seconds at a time. Fetching into local scratch and
+    copying the finished file once keeps the download smooth.
+    """
+    import shutil
+    import tempfile
+
+    root = os.getenv('PHD_DOWNLOAD_TMP_DIR') or '/var/tmp/phd-downloads'
+    try:
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        now = time.time()
+        for name in os.listdir(root):
+            stale = os.path.join(root, name)
+            try:
+                if now - os.path.getmtime(stale) > 24 * 3600:
+                    shutil.rmtree(stale, ignore_errors=True)
+            except OSError:
+                pass
+    except OSError:
+        root = None
+    try:
+        return tempfile.mkdtemp(prefix='phd-download-', dir=root)
+    except OSError:
+        return tempfile.mkdtemp(prefix='phd-download-')
+
+
+def _move_staged_download(staging_dir, output_path, progress_callback=None, check_cancel=None):
+    """Copy a finished download from local scratch into the task directory."""
+    import shutil
+
+    names = sorted(
+        name for name in os.listdir(staging_dir)
+        if os.path.isfile(os.path.join(staging_dir, name))
+    )
+    if not names:
+        raise RuntimeError("Download finished without output file")
+
+    total = sum(os.path.getsize(os.path.join(staging_dir, name)) for name in names)
+    copied = 0
+    started = time.monotonic()
+    last_report = 0.0
+    for name in names:
+        src = os.path.join(staging_dir, name)
+        dst = os.path.join(output_path, name)
+        with open(src, 'rb') as read_from, open(dst, 'wb') as write_to:
+            while True:
+                if check_cancel and check_cancel():
+                    raise Exception("Download cancelled by user")
+                block = read_from.read(4 * 1024 * 1024)
+                if not block:
+                    break
+                write_to.write(block)
+                copied += len(block)
+                now = time.monotonic()
+                if progress_callback and now - last_report >= 5:
+                    last_report = now
+                    share = (copied / total * 100.0) if total else 0.0
+                    progress_callback({
+                        'type': 'status',
+                        'msg': f"Moving the download to shared storage: {share:.0f}% "
+                               f"({copied // 1048576} / {total // 1048576} MiB)",
+                    })
+        try:
+            shutil.copystat(src, dst)
+        except OSError:
+            pass
+        try:
+            os.remove(src)
+        except OSError:
+            pass
+    if progress_callback:
+        progress_callback({
+            'type': 'status',
+            'msg': f"Download stored in shared storage ({total // 1048576} MiB in {int(time.monotonic() - started)}s)",
+        })
+
+
+def download_media(url, output_path='downloads', quality='720', media_type='video', structured=True, model_size='base', progress_callback=None, metadata_callback=None, check_cancel=None, audio_language=None, filename_prefix='', egress_blocked=None, egress_event=None, transcode_audio=True):
     """Download one URL.  ``egress_blocked``/``egress_event`` let a worker share
     YouTube block state between jobs (see ``youtube_egress``)."""
     if not os.path.exists(output_path):
@@ -654,11 +860,12 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
             [alt for pref in audio_prefs for alt in (f'bestaudio[abr<={audio_bitrate}]{pref}', f'bestaudio{pref}')]
             + [f'bestaudio[abr<={audio_bitrate}]', 'bestaudio[ext=m4a]', 'bestaudio', 'best[height<=360]', 'best']
         )
-        ydl_opts['postprocessors'] = [{
-            'key': 'FFmpegExtractAudio',
-            'preferredcodec': 'mp3',
-            'preferredquality': audio_bitrate,
-        }]
+        if transcode_audio:
+            ydl_opts['postprocessors'] = [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'mp3',
+                'preferredquality': audio_bitrate,
+            }]
         ydl_opts['outtmpl'] = os.path.join(output_path, '%(title)s_audio.%(ext)s')
     else:
         # Format mapping for better control
@@ -746,6 +953,11 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
                 ydl_opts['format'] = f'best[height<={quality}]/best'
             else:
                 ydl_opts['format'] = 'best'
+
+    # Fetch into local scratch space and copy the finished files to
+    # output_path once; yt-dlp never writes block by block to GlusterFS.
+    staging_dir = _download_staging_dir()
+    ydl_opts['outtmpl'] = os.path.join(staging_dir, os.path.basename(ydl_opts['outtmpl']))
 
     if is_youtube:
         egress_candidates = youtube_egress.load(blocked=egress_blocked)
@@ -890,6 +1102,8 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
             break
 
     if info is None:
+        import shutil
+        shutil.rmtree(staging_dir, ignore_errors=True)
         if is_youtube:
             # Propagate to the RQ job so the worker can mark the exits that
             # answered and hand the job to another node (bounded by
@@ -899,10 +1113,16 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
         # the actual cause with the misleading "without output file" error.
         raise RuntimeError(last_error or "Download failed")
 
+    import shutil
+    try:
+        _move_staged_download(staging_dir, output_path, progress_callback, check_cancel)
+    finally:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
     if info and ydl_instance:
         if metadata_callback:
             metadata_callback(info)
-        filename = ydl_instance.prepare_filename(info)
+        filename = os.path.join(output_path, os.path.basename(ydl_instance.prepare_filename(info)))
         
         if media_type == 'subtitles':
             # Check for subtitles
