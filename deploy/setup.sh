@@ -111,7 +111,12 @@ elif command -v dnf >/dev/null 2>&1; then
     dnf swap -y -q ffmpeg-free ffmpeg --allowerasing || true
   fi
   # RHEL 8/9 ship Python 3.9 as python3; the app needs 3.11 or newer.
-  PKGS="python3.11 python3.11-pip python3-pip curl aria2 nodejs fail2ban git policycoreutils-python-utils"
+  # RHEL 10 ships 3.12 as python3 and has no python3.11 package.
+  if [ -n "$RHEL_MAJOR" ] && [ "$RHEL_MAJOR" != "%rhel" ] && [ "$RHEL_MAJOR" -ge 10 ] 2>/dev/null; then
+    PKGS="python3 python3-pip curl aria2 nodejs fail2ban git policycoreutils-python-utils"
+  else
+    PKGS="python3.11 python3.11-pip python3-pip curl aria2 nodejs fail2ban git policycoreutils-python-utils"
+  fi
   dnf install -y -q $PKGS
   if ! command -v ffmpeg >/dev/null 2>&1; then
     # RPM Fusion's full build first, EPEL's ffmpeg-free when that repo is absent.
