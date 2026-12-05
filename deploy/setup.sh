@@ -49,7 +49,7 @@ if [ ! -f "$ENV_FILE" ]; then
   echo "Created $ENV_FILE from .env.example"
 fi
 grep -qE '^REDIS_URL=' "$ENV_FILE" || echo "REDIS_URL=redis://127.0.0.1:${DEFAULT_REDIS_PORT}/7" >>"$ENV_FILE"
-grep -qE '^RQ_WORKER_QUEUES=' "$ENV_FILE" || echo "RQ_WORKER_QUEUES=phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube" >>"$ENV_FILE"
+grep -qE '^RQ_WORKER_QUEUES=' "$ENV_FILE" || echo 'RQ_WORKER_QUEUES="phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube"' >>"$ENV_FILE"
 
 REDIS_URL_VALUE="$(env_value REDIS_URL)"
 APP_PORT="$(env_value PORT)"; APP_PORT="${APP_PORT:-5008}"
@@ -283,6 +283,17 @@ else
   systemctl disable --now phdownloader-yt-tunnel phdownloader-yt-tunnel-health.timer 2>/dev/null || true
   echo "YT_TUNNEL_PEERS is empty: YouTube tunnels are installed but disabled."
 fi
+
+# ---------------------------------------------------------------------------
+# 5c. Allow-list firewall
+# ---------------------------------------------------------------------------
+log "Allow-list firewall"
+install -m 755 "$PROJECT_DIR/deploy/phd-firewall.sh" /usr/local/sbin/phd-firewall.sh
+install_unit phd-firewall.service
+systemctl daemon-reload
+systemctl enable phd-firewall.service
+systemctl restart phd-firewall.service \
+  || echo "Warning: the allow-list firewall did not apply; check iptables"
 
 if [ "$ROLE" = worker ]; then
   systemctl disable --now phdownloader-api 2>/dev/null || true

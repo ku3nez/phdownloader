@@ -180,6 +180,7 @@ API (the API unit is installed but left disabled). What it sets up:
 | API (gunicorn, 2 processes × 8 threads) | `phdownloader-api.service`, port `PORT` (5008) |
 | RQ worker | `phdownloader-worker.service`, queues from `RQ_WORKER_QUEUES`, process count from `RQ_WORKER_PROCESSES` |
 | YouTube exits | `phdownloader-yt-tunnel.service` (one SOCKS tunnel per `YT_TUNNEL_PEERS` entry), `phdownloader-yt-tunnel-health.timer` (probes each exit every 10 min) |
+| Cluster allow-list | `phd-firewall.service` — Redis `6380`, API `5008` and GlusterFS `24007/24008/49152-60999` accept only `127.0.0.1`, Docker networks and the nodes in `deploy/phd-cluster-ips` |
 | Redis (single node) | `phdownloader-redis.service`, `/etc/redis/phdownloader.conf`, data in `/var/lib/redis-phdownloader` |
 | yt-dlp nightly update | `phdownloader-ytdlp-update.timer` (daily) |
 | Access and service logs | `/var/log/phdownloader-api.log`, `/var/log/phdownloader-worker.log` (also `journalctl -u …`) |

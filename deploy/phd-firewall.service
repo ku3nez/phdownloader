@@ -1,0 +1,14 @@
+[Unit]
+Description=phd allow-list firewall for Redis, API and GlusterFS ports
+Documentation=https://github.com/ku3nez/phdownloader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PHD_DIR=/opt/phdownloader
+ExecStart=/opt/phdownloader/deploy/phd-firewall.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+# Public IPv4 addresses of the phd cluster nodes.
+# Only these (plus localhost and the Docker networks) may reach the internal
+# ports: Redis 6380, HTTP API 5008, GlusterFS 24007/24008/49152-60999.
+81.88.23.239
+195.63.137.231
+195.250.124.79
+195.250.124.97
+57.131.195.41
+159.173.138.123
+85.190.126.94
