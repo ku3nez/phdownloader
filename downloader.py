@@ -230,12 +230,12 @@ def _onnx_asr_segments(engine, audio, cpu_threads, timestamps=False):
     options.inter_op_num_threads = 1
     model = onnx_asr.load_model(ASR_ONNX_MODELS[engine], quantization=ASR_ONNX_QUANTIZATION[engine], sess_options=options)
     vad = onnx_asr.load_vad('silero', sess_options=options)
-    # batch_size=1: padding segments to a common length makes CPU inference
-    # about three times slower than recognising them one by one.
-    adapter = model.with_vad(vad, max_speech_duration_s=25, batch_size=1)
+    adapter = model.with_vad(vad, max_speech_duration_s=25)
     if timestamps:
         adapter = adapter.with_timestamps()
-    return adapter.recognize(audio, sample_rate=16000)
+    # batch_size=1: padding segments to a common length makes CPU inference
+    # about three times slower than recognising them one by one.
+    return adapter.recognize(audio, sample_rate=16000, batch_size=1)
 
 
 def _segment_words(segment):

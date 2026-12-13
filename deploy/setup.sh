@@ -166,12 +166,9 @@ fi
 if [ -f "$PROJECT_DIR/requirements.txt" ]; then
   "$VENV_DIR/bin/pip" install -q -r "$PROJECT_DIR/requirements.txt"
 fi
-# GigaAM v4 support is not in a released onnx-asr yet; pin the commit that adds
-# it. Build dependencies are installed explicitly because the pinned install
-# runs without build isolation (the wheel builds its ONNX preprocessors).
-"$VENV_DIR/bin/pip" install -q numpy onnx onnxscript "hatchling>=1.32.4" hatch-vcs
-"$VENV_DIR/bin/pip" install -q --no-build-isolation \
-  "onnx-asr[cpu,hub] @ git+https://github.com/istupakov/onnx-asr.git@4367c5b3f93b39f7fe9a922c41c82620beacd8f1"
+# GigaAM v4 / Multilingual v2 support shipped in onnx-asr 0.13.0; pin the
+# release so every node runs the same model registry and adapter API.
+"$VENV_DIR/bin/pip" install -q "onnx-asr[cpu,hub]==0.13.0"
 "$VENV_DIR/bin/python" -c 'import onnx_asr, importlib.metadata as m; print("onnx-asr", m.version("onnx-asr"))'
 # YouTube breaks older extractors quickly; the nightly build carries fixes first.
 "$VENV_DIR/bin/pip" install -q -U --pre "yt-dlp[default,curl-cffi]"
