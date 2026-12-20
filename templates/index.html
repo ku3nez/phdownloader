@@ -968,9 +968,9 @@
             <div id="file-input-container" style="display: none;">
                 <div class="file-upload-drag-area" id="dragArea" onclick="document.getElementById('fileInput').click()">
                     <span class="upload-icon">📁</span>
-                    <p id="dragAreaText">Drag & drop your audio/video file here or click to browse</p>
+                    <p id="dragAreaText">Drag & drop one or more audio/video files here or click to browse</p>
                     <span class="file-info-label" id="fileInfoLabel">Supports m4a, mp3, mp4, wav, etc.</span>
-                    <input type="file" id="fileInput" accept="audio/*,video/*" style="display: none;" onchange="handleFileSelect(this)">
+                    <input type="file" id="fileInput" accept="audio/*,video/*" multiple style="display: none;" onchange="handleFileSelect(this)">
                 </div>
             </div>
 
@@ -1067,6 +1067,7 @@
                 </div>
             </div>
             <button id="downloadBtn" onclick="startDownload()">Download Video</button>
+            <p id="queueHint" class="hint" style="margin: 10px 0 0; text-align: center;"></p>
         </div>
 
         <div id="status-area">
@@ -1113,6 +1114,7 @@
         // ---- Playlist / series: which episodes, which audio track ----------
         let playlist = null;          // {title, entries, selected: Set of index}
         let audioTracks = [];
+        let inspectedTitle = '';
         let inspectTimer = null;
         let inspectSeq = 0;
         let lastClicked = null;
@@ -1134,6 +1136,7 @@
         function resetInspection() {
             playlist = null;
             audioTracks = [];
+            inspectedTitle = '';
             document.getElementById('playlist-panel').style.display = 'none';
             document.getElementById('inspectHint').textContent = '';
             renderAudioTracks();
@@ -1163,6 +1166,7 @@
                 if (seq !== inspectSeq) return;
                 hint.textContent = '';
                 audioTracks = Array.isArray(data.audio_tracks) ? data.audio_tracks : [];
+                inspectedTitle = data.title ? String(data.title).trim() : '';
                 if (data.kind === 'playlist' && Array.isArray(data.entries) && data.entries.length) {
                     const selected = new Set(data.current ? [data.current] : data.entries.map(e => e.index));
                     playlist = { title: data.title || '', entries: data.entries, selected, truncated: data.truncated };
@@ -1397,24 +1401,34 @@
         const MAX_UPLOAD_BYTES = {{ max_upload_bytes|int }};
 
         function handleFileSelect(input) {
-            const picked = input.files && input.files[0];
-            if (picked && picked.size > MAX_UPLOAD_BYTES) {
+            const files = Array.from((input && input.files) || []);
+            const oversized = files.find(f => f.size > MAX_UPLOAD_BYTES);
+            if (oversized) {
                 const limit = (MAX_UPLOAD_BYTES / 1024 ** 3).toLocaleString();
-                alert(isRussian ? `Файл больше ${limit} ГБ — такой не загрузить.` : `The file is larger than ${limit} GB and cannot be uploaded.`);
+                alert(isRussian
+                    ? `Файл «${oversized.name}» больше ${limit} ГБ — такой не загрузить.`
+                    : `The file "${oversized.name}" is larger than ${limit} GB and cannot be uploaded.`);
                 input.value = '';
-                return;
             }
-            const file = input.files[0];
+            const validFiles = Array.from((input && input.files) || []);
             const dragAreaText = document.getElementById('dragAreaText');
-            if (file) {
-                dragAreaText.textContent = file.name;
+            if (validFiles.length === 1) {
+                dragAreaText.textContent = validFiles[0].name;
+                dragAreaText.style.color = '#ff9900';
+            } else if (validFiles.length > 1) {
+                const preview = validFiles.slice(0, 2).map(f => f.name).join(', ');
+                const suffix = validFiles.length > 2 ? ', …' : '';
+                dragAreaText.textContent = isRussian
+                    ? `Выбрано файлов: ${validFiles.length} (${preview}${suffix})`
+                    : `${validFiles.length} files selected (${preview}${suffix})`;
                 dragAreaText.style.color = '#ff9900';
             } else {
-                dragAreaText.textContent = isRussian 
-                    ? 'Перетащите аудио/видео файл сюда или нажмите для выбора' 
-                    : 'Drag & drop your audio/video file here or click to browse';
+                dragAreaText.textContent = isRussian
+                    ? 'Перетащите один или несколько аудио/видео файлов сюда или нажмите для выбора'
+                    : 'Drag & drop one or more audio/video files here or click to browse';
                 dragAreaText.style.color = '#ddd';
             }
+            updateButtonText();
         }
 
         function updateButtonText() {
@@ -1422,30 +1436,68 @@
             if (!formatRadio) return;
             const format = formatRadio.value;
             const btn = document.getElementById('downloadBtn');
-            
+            const hint = document.getElementById('queueHint');
+            const activeCount = (typeof taskHistory !== 'undefined' && Array.isArray(taskHistory))
+                ? taskHistory.filter(isTaskActive).length : 0;
+            const hasActive = activeCount > 0;
+            const hasHistory = (typeof taskHistory !== 'undefined' && Array.isArray(taskHistory) && taskHistory.length > 0);
+            const fileCount = (inputSource === 'file' && document.getElementById('fileInput')?.files?.length) || 0;
+
             if (isLocalTelegramVideoRequest()) {
                 btn.textContent = isRussian ? 'Отправить видео в Telegram' : 'Send Video to Telegram';
-            } else if (format === 'transcript') {
-                if (inputSource === 'file') {
-                    btn.textContent = isRussian ? 'Распознать файл' : 'Transcribe File';
-                } else {
-                    btn.textContent = isRussian ? 'Распознать по ссылке' : 'Transcribe Link';
-                }
             } else if (playlist && inputSource === 'url') {
                 const n = playlist.selected.size;
                 if (format === 'subtitles') {
-                    btn.textContent = isRussian ? `Получить субтитры: ${n}` : `Get subtitles: ${n}`;
+                    btn.textContent = hasActive
+                        ? (isRussian ? `+ В очередь субтитры: ${n}` : `+ Queue subtitles: ${n}`)
+                        : (isRussian ? `Получить субтитры: ${n}` : `Get subtitles: ${n}`);
                 } else if (format === 'audio') {
-                    btn.textContent = isRussian ? `Скачать аудио: ${n}` : `Download audio: ${n}`;
+                    btn.textContent = hasActive
+                        ? (isRussian ? `+ В очередь аудио: ${n}` : `+ Queue audio: ${n}`)
+                        : (isRussian ? `Скачать аудио: ${n}` : `Download audio: ${n}`);
                 } else {
-                    btn.textContent = isRussian ? `Скачать видео: ${n}` : `Download videos: ${n}`;
+                    btn.textContent = hasActive
+                        ? (isRussian ? `+ В очередь видео: ${n}` : `+ Queue videos: ${n}`)
+                        : (isRussian ? `Скачать видео: ${n}` : `Download videos: ${n}`);
                 }
+            } else if (format === 'transcript') {
+                if (inputSource === 'file') {
+                    if (hasActive) {
+                        btn.textContent = fileCount > 1
+                            ? (isRussian ? `+ Добавить файлы в очередь (${fileCount})` : `+ Add ${fileCount} Files to Queue`)
+                            : (isRussian ? '+ Добавить файл в очередь' : '+ Add File to Queue');
+                    } else {
+                        btn.textContent = fileCount > 1
+                            ? (isRussian ? `Распознать файлы (${fileCount})` : `Transcribe ${fileCount} Files`)
+                            : (isRussian ? 'Распознать файл' : 'Transcribe File');
+                    }
+                } else {
+                    btn.textContent = hasActive
+                        ? (isRussian ? '+ Добавить ссылку в очередь' : '+ Add Link to Queue')
+                        : (isRussian ? 'Распознать по ссылке' : 'Transcribe Link');
+                }
+            } else if (hasActive) {
+                btn.textContent = isRussian ? '+ Добавить в очередь' : '+ Add to Queue';
             } else if (format === 'subtitles') {
                 btn.textContent = isRussian ? 'Получить субтитры' : 'Get Subtitles';
             } else if (format === 'audio') {
                 btn.textContent = isRussian ? 'Скачать аудио' : 'Download Audio';
             } else {
                 btn.textContent = isRussian ? 'Скачать видео' : 'Download Video';
+            }
+
+            if (hint) {
+                if (hasActive) {
+                    hint.textContent = isRussian
+                        ? 'В работе уже есть задачи — можно добавлять новые ссылки и файлы, они встанут в очередь.'
+                        : 'Tasks are already running — you can queue more links or files and they will run in order.';
+                } else if (format === 'transcript' || hasHistory) {
+                    hint.textContent = isRussian
+                        ? 'Можно ставить в очередь сразу несколько ссылок или файлов.'
+                        : 'You can queue multiple links or files one after another.';
+                } else {
+                    hint.textContent = '';
+                }
             }
         }
 
@@ -1534,7 +1586,7 @@
             if (isRussian) {
                 document.getElementById('tab-url').textContent = 'Ссылка';
                 document.getElementById('tab-file').textContent = 'Локальный файл';
-                document.getElementById('dragAreaText').textContent = 'Перетащите аудио/видео файл сюда или нажмите для выбора';
+                document.getElementById('dragAreaText').textContent = 'Перетащите один или несколько аудио/видео файлов сюда или нажмите для выбора';
                 document.getElementById('fileInfoLabel').textContent = 'Поддерживаются m4a, mp3, mp4, wav и др.';
             }
 
@@ -1665,15 +1717,23 @@
             renderTaskHistory();
         }
 
-        function buildTaskLabel(rawUrl, fileObj, playlistTitle) {
+        function buildTaskLabel(rawUrl, fileObj, titleHint) {
             if (fileObj && fileObj.name) return fileObj.name.slice(0, 80);
-            if (playlistTitle) return String(playlistTitle).trim().slice(0, 80);
+            if (titleHint) return String(titleHint).trim().slice(0, 80);
             const cleaned = String(rawUrl || '').trim();
             if (!cleaned) return isRussian ? 'Задача' : 'Task';
             try {
                 const u = new URL(cleaned);
+                const host = u.hostname.replace(/^www\./i, '');
                 const tail = (u.pathname || '').replace(/\/+$/, '').split('/').pop() || '';
-                const text = tail ? `${u.hostname} / ${decodeURIComponent(tail)}` : u.hostname;
+                const genericTail = /^(watch|view_video\.php|video|embed)$/i.test(tail);
+                const idParam = u.searchParams.get('v') || u.searchParams.get('viewkey') || '';
+                let text = host;
+                if (genericTail && idParam) {
+                    text = `${host} / ${idParam}`;
+                } else if (tail) {
+                    text = `${host} / ${decodeURIComponent(tail)}`;
+                }
                 return text.slice(0, 80);
             } catch (e) {
                 return cleaned.slice(0, 80);
@@ -1713,7 +1773,16 @@
             const title = document.getElementById('taskHistoryTitle');
             const clearBtn = document.getElementById('clearHistoryBtn');
             if (!box || !list) return;
-            if (title) title.textContent = isRussian ? 'Задачи' : 'Tasks';
+            const activeCount = taskHistory.filter(isTaskActive).length;
+            if (title) {
+                if (activeCount > 0) {
+                    title.textContent = isRussian
+                        ? `Задачи (${activeCount} в работе)`
+                        : `Tasks (${activeCount} active)`;
+                } else {
+                    title.textContent = isRussian ? 'Задачи' : 'Tasks';
+                }
+            }
             if (clearBtn) {
                 clearBtn.textContent = isRussian ? 'Очистить завершённые' : 'Clear finished';
                 clearBtn.style.display = taskHistory.some(t => !isTaskActive(t)) ? 'inline-block' : 'none';
@@ -1721,6 +1790,7 @@
             if (!taskHistory.length) {
                 box.style.display = 'none';
                 list.innerHTML = '';
+                updateButtonText();
                 return;
             }
             list.innerHTML = taskHistory.map(entry => {
@@ -1758,6 +1828,7 @@
                 </div>`;
             }).join('');
             box.style.display = 'block';
+            updateButtonText();
         }
 
         function triggerBrowserDownload(url) {
@@ -2032,7 +2103,7 @@
             }
         });
 
-        function uploadAndStartTask(formData) {
+        function uploadAndStartTask(formData, progressLabel = '') {
             return new Promise((resolve, reject) => {
                 const xhr = new XMLHttpRequest();
                 xhr.open('POST', '/start', true);
@@ -2044,9 +2115,10 @@
                         const progressBar = document.getElementById('progressBar');
                         const message = document.getElementById('message');
                         progressBar.style.width = percent + '%';
-                        message.textContent = isRussian 
-                            ? `Загрузка файла на сервер... ${Math.round(percent)}%` 
-                            : `Uploading file to server... ${Math.round(percent)}%`;
+                        const prefix = progressLabel ? `${progressLabel}: ` : '';
+                        message.textContent = isRussian
+                            ? `${prefix}Загрузка файла на сервер... ${Math.round(percent)}%`
+                            : `${prefix}Uploading file to server... ${Math.round(percent)}%`;
                     }
                 };
                 
@@ -2147,30 +2219,51 @@
                     return;
                 }
 
-                let taskId;
-                let taskLabel;
+                let lastTaskId = null;
 
                 if (inputSource === 'file') {
                     const fileInput = document.getElementById('fileInput');
-                    const pickedFile = fileInput.files[0];
-                    const formData = new FormData();
-                    formData.append('file', pickedFile);
-                    formData.append('download_type', format);
-                    formData.append('structured', structured);
-                    formData.append('model_size', modelSize);
-                    formData.append('language', language);
-                    formData.append('ui_language', isRussian ? 'ru' : 'en');
-                    formData.append('diarize', diarize);
-                    formData.append('num_speakers', speakerCountValue);
-                    formData.append('remarks', remarks);
-                    formData.append('server_only', saveOnServer);
-                    formData.append('publish_to_telegram', publishToTelegram);
+                    const pickedFiles = Array.from(fileInput.files || []);
+                    for (let i = 0; i < pickedFiles.length; i += 1) {
+                        const pickedFile = pickedFiles[i];
+                        const formData = new FormData();
+                        formData.append('file', pickedFile);
+                        formData.append('download_type', format);
+                        formData.append('structured', structured);
+                        formData.append('model_size', modelSize);
+                        formData.append('language', language);
+                        formData.append('ui_language', isRussian ? 'ru' : 'en');
+                        formData.append('diarize', diarize);
+                        formData.append('num_speakers', speakerCountValue);
+                        formData.append('remarks', remarks);
+                        formData.append('server_only', saveOnServer);
+                        formData.append('publish_to_telegram', publishToTelegram);
 
-                    const data = await uploadAndStartTask(formData);
-                    taskId = data.task_id;
-                    taskLabel = buildTaskLabel('', pickedFile, '');
+                        const progressLabel = pickedFiles.length > 1 ? `${i + 1}/${pickedFiles.length}` : '';
+                        const data = await uploadAndStartTask(formData, progressLabel);
+                        lastTaskId = data.task_id;
+                        upsertTaskHistory({
+                            id: lastTaskId,
+                            label: buildTaskLabel('', pickedFile, ''),
+                            download_type: format,
+                            status: 'queued',
+                            progress: 0,
+                            server_only: saveOnServer,
+                            processing_mode: null,
+                            publish_to_telegram: publishToTelegram,
+                            telegram_status: publishToTelegram ? 'requested' : 'not_requested',
+                            has_speakers: false,
+                            created_at: Date.now(),
+                            auto_downloaded: false,
+                        });
+                    }
+                    fileInput.value = '';
+                    handleFileSelect(fileInput);
                 } else {
-                    const url = document.getElementById('urlInput').value;
+                    const urlInput = document.getElementById('urlInput');
+                    const url = urlInput.value;
+                    const chosenTitle = (playlist && playlist.title) || inspectedTitle || '';
+                    const isBatch = selectedPlaylistItems().length > 0;
                     const response = await fetch('/start', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -2207,29 +2300,31 @@
                     }
 
                     const data = await response.json();
-                    taskId = data.task_id;
-                    taskLabel = buildTaskLabel(url, null, playlist ? playlist.title : '');
+                    lastTaskId = data.task_id;
+                    upsertTaskHistory({
+                        id: lastTaskId,
+                        label: buildTaskLabel(url, null, chosenTitle),
+                        download_type: format,
+                        status: 'queued',
+                        progress: 0,
+                        server_only: saveOnServer,
+                        processing_mode: isBatch ? 'batch' : null,
+                        publish_to_telegram: publishToTelegram,
+                        telegram_status: publishToTelegram ? 'requested' : 'not_requested',
+                        has_speakers: false,
+                        created_at: Date.now(),
+                        auto_downloaded: false,
+                    });
+                    urlInput.value = '';
+                    resetInspection();
                 }
 
                 // Re-enable submit right away so the user can enqueue more tasks.
                 btn.disabled = false;
                 updateButtonText();
-
-                upsertTaskHistory({
-                    id: taskId,
-                    label: taskLabel,
-                    download_type: format,
-                    status: 'queued',
-                    progress: 0,
-                    server_only: saveOnServer,
-                    processing_mode: selectedPlaylistItems().length ? 'batch' : null,
-                    publish_to_telegram: publishToTelegram,
-                    telegram_status: publishToTelegram ? 'requested' : 'not_requested',
-                    has_speakers: false,
-                    created_at: Date.now(),
-                    auto_downloaded: false,
-                });
-                selectTask(taskId);
+                if (lastTaskId) {
+                    selectTask(lastTaskId);
+                }
             } catch (error) {
                 message.textContent = (isRussian ? "Ошибка: " : "Error: ") + error.message;
                 btn.disabled = false;
