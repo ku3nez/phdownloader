@@ -21,9 +21,18 @@ B64_RE = re.compile(r"['\"]([A-Za-z0-9+/=]{24,})['\"]")
 PLAYER_PAGES = ("fp.html", "embed", "player")
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    max_repeats = 4
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url_guard.check_public_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _fetch(url, proxy=None, limit=2_000_000):
     url_guard.check_public_url(url)
-    handlers = []
+    handlers = [_SafeRedirectHandler()]
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     opener = urllib.request.build_opener(*handlers)

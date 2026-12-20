@@ -6,6 +6,7 @@ from typing import Any
 
 from redis import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import WatchError
 from rq import Queue
 from rq.job import Job
 
@@ -136,13 +137,67 @@ class TaskStore:
             return None
 
     def update_chunk(self, task_id: str, chunk_id: str, **fields: Any) -> dict[str, Any] | None:
+        key = self.chunks_key(task_id)
+        pipe_factory = getattr(self.redis, "pipeline", None)
+        if not callable(pipe_factory):
+            chunk = self.get_chunk(task_id, chunk_id)
+            if not chunk:
+                return None
+            chunk.update(fields)
+            chunk["updated_at"] = utc_ts()
+            self.redis.hset(key, chunk_id, json.dumps(chunk, ensure_ascii=False))
+            return chunk
+        for _ in range(5):
+            with pipe_factory(transaction=True) as pipe:
+                try:
+                    pipe.watch(key)
+                    raw = pipe.hget(key, chunk_id)
+                    if not raw:
+                        pipe.unwatch()
+                        return None
+                    try:
+                        chunk = json.loads(raw)
+                    except Exception:
+                        pipe.unwatch()
+                        return None
+                    chunk.update(fields)
+                    chunk["updated_at"] = utc_ts()
+                    pipe.multi()
+                    pipe.hset(key, chunk_id, json.dumps(chunk, ensure_ascii=False))
+                    pipe.execute()
+                    return chunk
+                except WatchError:
+                    continue
+        # Last-resort best effort after repeated contention.
         chunk = self.get_chunk(task_id, chunk_id)
         if not chunk:
             return None
         chunk.update(fields)
         chunk["updated_at"] = utc_ts()
-        self.redis.hset(self.chunks_key(task_id), chunk_id, json.dumps(chunk, ensure_ascii=False))
+        self.redis.hset(key, chunk_id, json.dumps(chunk, ensure_ascii=False))
         return chunk
+
+    def should_reconcile(self, task_id: str, interval: int) -> bool:
+        """Throttle expensive per-chunk RQ Job.fetch reconciliation checks."""
+        try:
+            return bool(self.redis.set(f"phd:task:{task_id}:reconciled", "1", nx=True, ex=max(1, int(interval))))
+        except Exception:
+            return True
+
+    def get_queue_worker_counts(self, queue_names: dict[str, str]) -> dict[str, int]:
+        """Count live RQ workers listening on each logical queue."""
+        from rq import Worker
+
+        counts = {label: 0 for label in queue_names}
+        try:
+            for worker in Worker.all(connection=self.rq_redis):
+                active_queues = set(worker.queue_names())
+                for label, qname in queue_names.items():
+                    if qname in active_queues:
+                        counts[label] += 1
+        except Exception:
+            return {}
+        return counts
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         raw = self.redis.hgetall(self.task_key(task_id))

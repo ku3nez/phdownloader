@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from rq import Retry, get_current_job
 
 from cluster_config import (
+    REDIS_URL,
     RQ_YOUTUBE_QUEUE_NAME,
     RQ_TELEGRAM_QUEUE_NAME,
     RQ_TRANSCRIPT_QUEUE_NAME,
@@ -37,7 +38,7 @@ import youtube_egress
 load_dotenv()
 
 store = TaskStore()
-_redis_target = __import__("urllib.parse").parse.urlparse(os.getenv("REDIS_URL", "redis://127.0.0.1:6379"))
+_redis_target = __import__("urllib.parse").parse.urlparse(REDIS_URL)
 url_guard.install([(_redis_target.hostname, _redis_target.port or 6379)])
 # Shown in task logs and the per-chunk progress UI.
 NODE_NAME = os.getenv("NODE_DISPLAY_NAME", "").strip() or socket.gethostname()
@@ -596,12 +597,25 @@ def finalize_distributed_transcription(task_id: str) -> None:
 
 
 def try_finalize_distributed_transcription(task_id: str) -> None:
-    if not store.acquire_lock(task_id, "finalize"):
-        return
-    try:
-        finalize_distributed_transcription(task_id)
-    finally:
-        store.release_lock(task_id, "finalize")
+    """Finalize once all chunks are done, re-checking once after releasing the lock.
+
+    Without the re-check, two final chunks completing simultaneously can race:
+    the lock holder sees one chunk still processing and exits, while the second
+    chunk fails to acquire the lock and also exits, leaving the task stuck.
+    """
+    for _ in range(2):
+        if not store.acquire_lock(task_id, "finalize"):
+            return
+        try:
+            finalize_distributed_transcription(task_id)
+        finally:
+            store.release_lock(task_id, "finalize")
+        task = store.get_task(task_id)
+        if not task or str(task.get("status") or "") in TERMINAL_TASK_STATUSES:
+            return
+        chunks = task.get("chunks") or []
+        if not chunks or any(chunk.get("status") != "completed" for chunk in chunks):
+            return
 
 
 @with_task_heartbeat

@@ -19,10 +19,20 @@ CHUNK_FIELDS = {
     "chunk_id", "index", "status", "progress", "offset", "duration", "title", "worker_node", "details",
     "error", "last_status",
 }
-NODE_ALIASES = {
-    "cloud-server-10537970": "onecom", "v398700": "vdsina", "v398700.hosted-by-vdsina.com": "vdsina",
-    "omega": "ovh",
-}
+def _load_node_aliases() -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for item in os.getenv("NODE_ALIASES", "").split(","):
+        item = item.strip()
+        if "=" not in item:
+            continue
+        host, alias = item.split("=", 1)
+        host, alias = host.strip(), alias.strip()
+        if host and alias:
+            aliases[host] = alias
+    return aliases
+
+
+NODE_ALIASES = _load_node_aliases()
 
 TASK_PREFIX = re.compile(r"^\[[0-9a-f]{8}-[0-9a-f-]{27}\]\s*")
 DROP = re.compile(
@@ -38,7 +48,7 @@ INTERNAL_KEYS = re.compile(
 )
 PATH = re.compile(r"(?<![\w:/])/(?:mnt|opt|root|tmp|var|home|usr|srv|etc|proc|sys|dev|run)/[^\s'\",)\]]*")
 IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b")
-HOSTS = re.compile("|".join(re.escape(h) for h in sorted(NODE_ALIASES, key=len, reverse=True)))
+HOSTS = re.compile("|".join(re.escape(h) for h in sorted(NODE_ALIASES, key=len, reverse=True))) if NODE_ALIASES else None
 
 
 def node_name(name):
@@ -64,7 +74,8 @@ def clean_text(text, russian=False):
     text = re.sub(r"\b(?:ERROR: )+", "ERROR: ", text)
     text = INTERNAL_KEYS.sub("", text)
     text = PATH.sub(lambda m: os.path.basename(m.group(0).rstrip("/")) or "…", text)
-    text = HOSTS.sub(lambda m: NODE_ALIASES[m.group(0)], text)
+    if HOSTS:
+        text = HOSTS.sub(lambda m: NODE_ALIASES[m.group(0)], text)
     text = re.sub(r"worker_node=(\S+)", lambda m: f"server={node_name(m.group(1))}", text)
     text = IPV4.sub("…", text)
     return text.strip() or None

@@ -6,6 +6,7 @@ credentials or session data.
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
 import stat
@@ -27,11 +28,23 @@ def settings() -> tuple[int, str, str, str, str]:
     return int(api_id_raw), api_hash, phone, session_path, state_path
 
 
+def _secure_session_file(session_path: str) -> None:
+    for candidate in (session_path, session_path + ".session"):
+        if os.path.exists(candidate):
+            try:
+                os.chmod(candidate, stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
+
+
 def write_state(state_path: str, state: dict) -> None:
     path = Path(state_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(state), encoding="utf-8")
-    os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    try:
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
 
 
 async def request_code() -> None:
@@ -40,6 +53,7 @@ async def request_code() -> None:
     api_id, api_hash, phone, session_path, state_path = settings()
     client = TelegramClient(session_path, api_id, api_hash)
     await client.connect()
+    _secure_session_file(session_path)
     try:
         if await client.is_user_authorized():
             print("Telegram account is already authorized.")
@@ -49,6 +63,7 @@ async def request_code() -> None:
         print("Telegram code requested. Enter it with: python telegram_auth.py complete-code --code <code>")
     finally:
         await client.disconnect()
+        _secure_session_file(session_path)
 
 
 async def complete_code(code: str) -> None:
@@ -59,17 +74,19 @@ async def complete_code(code: str) -> None:
     state = json.loads(Path(state_path).read_text(encoding="utf-8"))
     client = TelegramClient(session_path, api_id, api_hash)
     await client.connect()
+    _secure_session_file(session_path)
     try:
         try:
             await client.sign_in(state.get("phone", phone), code, phone_code_hash=state["phone_code_hash"])
         except SessionPasswordNeededError as exc:
-            raise RuntimeError("Telegram two-step verification is enabled; run complete-code again with --password") from exc
+            raise RuntimeError("Telegram two-step verification is enabled; run complete-code again with --password-prompt") from exc
         if not await client.is_user_authorized():
             raise RuntimeError("Telegram did not authorize the account")
         Path(state_path).unlink(missing_ok=True)
         print("Telegram account authorization completed.")
     finally:
         await client.disconnect()
+        _secure_session_file(session_path)
 
 
 async def complete_password(password: str) -> None:
@@ -78,6 +95,7 @@ async def complete_password(password: str) -> None:
     api_id, api_hash, _, session_path, state_path = settings()
     client = TelegramClient(session_path, api_id, api_hash)
     await client.connect()
+    _secure_session_file(session_path)
     try:
         await client.sign_in(password=password)
         if not await client.is_user_authorized():
@@ -86,6 +104,7 @@ async def complete_password(password: str) -> None:
         print("Telegram account authorization completed.")
     finally:
         await client.disconnect()
+        _secure_session_file(session_path)
 
 
 async def list_dialogs() -> None:
@@ -111,14 +130,18 @@ def main() -> None:
     complete = sub.add_parser("complete-code")
     complete.add_argument("--code")
     complete.add_argument("--password")
+    complete.add_argument("--password-prompt", action="store_true", help="Read 2FA password interactively without echoing")
     sub.add_parser("list-dialogs")
     args = parser.parse_args()
     if args.command == "request-code":
         asyncio.run(request_code())
     elif args.command == "complete-code":
-        if not args.password and not args.code:
-            parser.error("complete-code requires --code or --password")
-        asyncio.run(complete_password(args.password) if args.password else complete_code(args.code))
+        password = args.password
+        if args.password_prompt or password == "-":
+            password = getpass.getpass("Telegram 2FA password: ")
+        if not password and not args.code:
+            parser.error("complete-code requires --code, --password-prompt, or --password")
+        asyncio.run(complete_password(password) if password else complete_code(args.code))
     else:
         asyncio.run(list_dialogs())
 

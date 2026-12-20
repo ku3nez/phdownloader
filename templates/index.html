@@ -743,6 +743,151 @@
             padding: 10px 18px;
         }
 
+        /* Multi-task queue & recent history */
+        #task-history {
+            margin-top: 18px;
+            padding: 14px;
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            background: rgba(255, 255, 255, 0.02);
+        }
+
+        .th-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 10px;
+            font-size: 13px;
+            color: var(--muted);
+            font-weight: 600;
+        }
+
+        .th-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .th-row {
+            display: grid;
+            grid-template-columns: 1fr auto;
+            gap: 8px 10px;
+            align-items: center;
+            padding: 9px 11px;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: rgba(0, 0, 0, 0.25);
+            cursor: pointer;
+            transition: border-color 0.15s ease, background 0.15s ease;
+        }
+
+        .th-row:hover {
+            border-color: rgba(255, 153, 0, 0.5);
+        }
+
+        .th-row.active {
+            border-color: var(--orange);
+            background: rgba(255, 153, 0, 0.08);
+        }
+
+        .th-info {
+            min-width: 0;
+        }
+
+        .th-title {
+            font-size: 13px;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            color: #f3f3f3;
+        }
+
+        .th-meta {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-top: 4px;
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        .th-badge {
+            display: inline-block;
+            padding: 1px 6px;
+            border-radius: 999px;
+            font-weight: 600;
+            background: rgba(255, 255, 255, 0.08);
+            color: #ddd;
+        }
+
+        .th-badge.completed {
+            background: rgba(46, 204, 113, 0.18);
+            color: #7ee7a8;
+        }
+
+        .th-badge.processing, .th-badge.queued {
+            background: rgba(255, 153, 0, 0.18);
+            color: #ffc266;
+        }
+
+        .th-badge.failed {
+            background: rgba(231, 76, 60, 0.2);
+            color: #ff9c92;
+        }
+
+        .th-bar {
+            grid-column: 1 / -1;
+            height: 4px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.08);
+            overflow: hidden;
+        }
+
+        .th-fill {
+            height: 100%;
+            width: 0;
+            background: var(--orange);
+            transition: width 0.25s ease;
+        }
+
+        .th-fill.completed {
+            background: #2ecc71;
+        }
+
+        .th-fill.failed, .th-fill.cancelled, .th-fill.expired {
+            background: #777;
+        }
+
+        .th-actions {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+        }
+
+        .th-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 28px;
+            height: 28px;
+            padding: 0 8px;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            background: rgba(255, 255, 255, 0.05);
+            color: #f3f3f3;
+            font-size: 12px;
+            font-weight: 600;
+            text-decoration: none;
+            cursor: pointer;
+        }
+
+        .th-btn:hover {
+            border-color: var(--orange);
+            color: var(--orange);
+        }
+
         @media (max-width: 520px) {
             body {
                 padding: 12px 10px;
@@ -946,6 +1091,14 @@
                 <div id="log-container"></div>
             </details>
             <p id="message">Initializing...</p>
+        </div>
+
+        <div id="task-history" style="display: none;">
+            <div class="th-head">
+                <span id="taskHistoryTitle">Tasks</span>
+                <button id="clearHistoryBtn" type="button" class="ghost-btn" onclick="clearFinishedTasks()">Clear finished</button>
+            </div>
+            <div id="taskHistoryList" class="th-list"></div>
         </div>
     </div>
 
@@ -1429,49 +1582,453 @@
             });
         });
 
-        document.addEventListener('DOMContentLoaded', async () => {
-            updateStructuredOptionVisibility();
-            
-            // Reconnection logic
-            const savedTaskId = localStorage.getItem('active_task_id');
-            if (savedTaskId) {
-                console.log("Found saved task ID:", savedTaskId);
-                const statusArea = document.getElementById('status-area');
-                const message = document.getElementById('message');
-                const btn = document.getElementById('downloadBtn');
-                
-                statusArea.style.display = 'block';
-                message.textContent = isRussian ? 'Восстановление сессии...' : 'Restoring session...';
-                if (btn) btn.disabled = true;
+        // ---- Multi-task queue & recent history -----------------------------
+        const TASKS_STORAGE_KEY = 'phd_tasks_v1';
+        const MAX_HISTORY_ITEMS = 12;
+        let taskHistory = [];
+        let selectedTaskId = null;
+        let pollerTimer = null;
+        let pollTick = 0;
+        const taskCache = new Map(); // task_id -> last /progress payload
 
-                try {
-                    const response = await fetch(`/progress/${savedTaskId}`);
-                    if (response.ok) {
-                        const data = await response.json();
-                        console.log("Restored task data:", data);
-                        if (data.status === 'processing' || data.status === 'completed') {
-                            document.getElementById('cancelBtn').style.display = 'block';
-                            pollProgress(savedTaskId);
-                        } else {
-                            console.log("Task finished or invalid, clearing storage");
-                            statusArea.style.display = 'none';
-                            if (btn) btn.disabled = false;
-                            localStorage.removeItem('active_task_id');
-                            updateButtonText();
-                        }
-                    } else {
-                        console.warn("Task not found on server, clearing storage");
-                        statusArea.style.display = 'none';
-                        if (btn) btn.disabled = false;
-                        localStorage.removeItem('active_task_id');
-                        updateButtonText();
-                    }
-                } catch (e) {
-                    console.error("Failed to restore task:", e);
-                    statusArea.style.display = 'none';
-                    if (btn) btn.disabled = false;
-                    updateButtonText();
+        function isTaskActive(entry) {
+            if (!entry) return false;
+            if (entry.status === 'queued' || entry.status === 'processing') return true;
+            if (entry.status === 'completed' && entry.publish_to_telegram
+                && !['completed', 'failed', 'cancelled'].includes(entry.telegram_status)) {
+                return true;
+            }
+            if (entry.status === 'completed' && entry.speaker_names_status === 'pending') {
+                return true;
+            }
+            return false;
+        }
+
+        function loadTaskHistory() {
+            try {
+                const raw = localStorage.getItem(TASKS_STORAGE_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                taskHistory = Array.isArray(parsed)
+                    ? parsed.filter(item => item && typeof item.id === 'string').slice(0, MAX_HISTORY_ITEMS)
+                    : [];
+            } catch (e) {
+                taskHistory = [];
+            }
+            // Migrate legacy single active_task_id seamlessly.
+            const legacyId = localStorage.getItem('active_task_id');
+            if (legacyId) {
+                if (!taskHistory.some(item => item.id === legacyId)) {
+                    taskHistory.unshift({
+                        id: legacyId,
+                        label: legacyId.slice(0, 8),
+                        download_type: 'video',
+                        status: 'queued',
+                        progress: 0,
+                        server_only: false,
+                        processing_mode: null,
+                        publish_to_telegram: false,
+                        telegram_status: null,
+                        has_speakers: false,
+                        created_at: Date.now(),
+                        auto_downloaded: false,
+                    });
+                    taskHistory = taskHistory.slice(0, MAX_HISTORY_ITEMS);
                 }
+                localStorage.removeItem('active_task_id');
+                saveTaskHistory();
+            }
+        }
+
+        function saveTaskHistory() {
+            try {
+                localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(taskHistory.slice(0, MAX_HISTORY_ITEMS)));
+            } catch (e) {
+                console.error('Failed to save task history:', e);
+            }
+        }
+
+        function getHistoryEntry(taskId) {
+            return taskHistory.find(item => item.id === taskId) || null;
+        }
+
+        function upsertTaskHistory(entry) {
+            const existing = getHistoryEntry(entry.id);
+            if (existing) {
+                Object.assign(existing, entry);
+            } else {
+                taskHistory.unshift(entry);
+                if (taskHistory.length > MAX_HISTORY_ITEMS) {
+                    taskHistory = taskHistory.slice(0, MAX_HISTORY_ITEMS);
+                }
+            }
+            saveTaskHistory();
+            renderTaskHistory();
+        }
+
+        function buildTaskLabel(rawUrl, fileObj, playlistTitle) {
+            if (fileObj && fileObj.name) return fileObj.name.slice(0, 80);
+            if (playlistTitle) return String(playlistTitle).trim().slice(0, 80);
+            const cleaned = String(rawUrl || '').trim();
+            if (!cleaned) return isRussian ? 'Задача' : 'Task';
+            try {
+                const u = new URL(cleaned);
+                const tail = (u.pathname || '').replace(/\/+$/, '').split('/').pop() || '';
+                const text = tail ? `${u.hostname} / ${decodeURIComponent(tail)}` : u.hostname;
+                return text.slice(0, 80);
+            } catch (e) {
+                return cleaned.slice(0, 80);
+            }
+        }
+
+        function statusLabel(entry) {
+            const s = entry.status || 'queued';
+            if (s === 'completed' && entry.publish_to_telegram && !['completed', 'failed', 'cancelled'].includes(entry.telegram_status)) {
+                return isRussian ? 'В Telegram…' : 'Sending…';
+            }
+            if (s === 'completed' && entry.telegram_status === 'failed') {
+                return isRussian ? 'Ошибка TG' : 'TG failed';
+            }
+            const ru = {
+                queued: 'В очереди',
+                processing: 'В работе',
+                completed: 'Готово',
+                failed: 'Ошибка',
+                cancelled: 'Отменено',
+                expired: 'Истекло',
+            };
+            const en = {
+                queued: 'Queued',
+                processing: 'Running',
+                completed: 'Done',
+                failed: 'Failed',
+                cancelled: 'Cancelled',
+                expired: 'Expired',
+            };
+            return (isRussian ? ru : en)[s] || s;
+        }
+
+        function renderTaskHistory() {
+            const box = document.getElementById('task-history');
+            const list = document.getElementById('taskHistoryList');
+            const title = document.getElementById('taskHistoryTitle');
+            const clearBtn = document.getElementById('clearHistoryBtn');
+            if (!box || !list) return;
+            if (title) title.textContent = isRussian ? 'Задачи' : 'Tasks';
+            if (clearBtn) {
+                clearBtn.textContent = isRussian ? 'Очистить завершённые' : 'Clear finished';
+                clearBtn.style.display = taskHistory.some(t => !isTaskActive(t)) ? 'inline-block' : 'none';
+            }
+            if (!taskHistory.length) {
+                box.style.display = 'none';
+                list.innerHTML = '';
+                return;
+            }
+            list.innerHTML = taskHistory.map(entry => {
+                const isSelected = entry.id === selectedTaskId;
+                const progress = entry.status === 'completed'
+                    ? 100
+                    : Math.min(100, Math.max(0, Number(entry.progress) || 0));
+                const stateClass = entry.status || 'queued';
+                const pctText = (entry.status === 'processing' || entry.status === 'completed')
+                    ? ` ${Math.round(progress)}%` : '';
+                const safeId = encodeURIComponent(entry.id);
+                const actions = [];
+                if (entry.status === 'completed' && !entry.server_only) {
+                    if (entry.processing_mode === 'batch') {
+                        actions.push(`<a class="th-btn" href="/get_zip/${safeId}" onclick="event.stopPropagation();" title="ZIP">ZIP</a>`);
+                    } else if (!entry.publish_to_telegram || entry.telegram_status === 'completed') {
+                        actions.push(`<a class="th-btn" href="/get_file/${safeId}" onclick="event.stopPropagation();" title="${isRussian ? 'Скачать' : 'Download'}">⬇</a>`);
+                    }
+                }
+                if (isTaskActive(entry)) {
+                    actions.push(`<button type="button" class="th-btn" onclick="event.stopPropagation(); cancelTaskById('${escapeHtml(entry.id)}')" title="${isRussian ? 'Отменить' : 'Cancel'}">✕</button>`);
+                } else {
+                    actions.push(`<button type="button" class="th-btn" onclick="event.stopPropagation(); removeTaskFromHistory('${escapeHtml(entry.id)}')" title="${isRussian ? 'Убрать из списка' : 'Remove'}">×</button>`);
+                }
+                return `<div class="th-row${isSelected ? ' active' : ''}" onclick="selectTask('${escapeHtml(entry.id)}')">
+                    <div class="th-info">
+                        <div class="th-title" title="${escapeHtml(entry.label)}">${escapeHtml(entry.label)}</div>
+                        <div class="th-meta">
+                            <span class="th-badge ${escapeHtml(stateClass)}">${escapeHtml(statusLabel(entry))}${pctText}</span>
+                            <span>${escapeHtml(entry.download_type || '')}</span>
+                        </div>
+                    </div>
+                    <div class="th-actions">${actions.join('')}</div>
+                    <div class="th-bar"><div class="th-fill ${escapeHtml(stateClass)}" style="width: ${progress}%"></div></div>
+                </div>`;
+            }).join('');
+            box.style.display = 'block';
+        }
+
+        function triggerBrowserDownload(url) {
+            const link = document.createElement('a');
+            link.href = url;
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        }
+
+        function removeTaskFromHistory(taskId) {
+            taskHistory = taskHistory.filter(item => item.id !== taskId);
+            taskCache.delete(taskId);
+            if (selectedTaskId === taskId) {
+                selectedTaskId = taskHistory.length ? taskHistory[0].id : null;
+                window.currentTaskId = selectedTaskId;
+                const oldPanel = document.getElementById('speaker-panel');
+                if (oldPanel) oldPanel.remove();
+                if (!selectedTaskId) {
+                    document.getElementById('status-area').style.display = 'none';
+                } else {
+                    selectTask(selectedTaskId);
+                }
+            }
+            saveTaskHistory();
+            renderTaskHistory();
+        }
+
+        function clearFinishedTasks() {
+            const finished = new Set(taskHistory.filter(t => !isTaskActive(t)).map(t => t.id));
+            if (!finished.size) return;
+            taskHistory = taskHistory.filter(t => !finished.has(t.id));
+            finished.forEach(id => taskCache.delete(id));
+            if (selectedTaskId && finished.has(selectedTaskId)) {
+                selectedTaskId = taskHistory.length ? taskHistory[0].id : null;
+                window.currentTaskId = selectedTaskId;
+                const oldPanel = document.getElementById('speaker-panel');
+                if (oldPanel) oldPanel.remove();
+                if (!selectedTaskId) {
+                    document.getElementById('status-area').style.display = 'none';
+                } else {
+                    selectTask(selectedTaskId);
+                }
+            }
+            saveTaskHistory();
+            renderTaskHistory();
+        }
+
+        function selectTask(taskId) {
+            selectedTaskId = taskId;
+            window.currentTaskId = taskId;
+            const statusArea = document.getElementById('status-area');
+            statusArea.style.display = 'block';
+            const oldPanel = document.getElementById('speaker-panel');
+            if (oldPanel && oldPanel.dataset.task !== taskId) oldPanel.remove();
+            renderTaskHistory();
+            const cached = taskCache.get(taskId);
+            if (cached) {
+                renderSelectedTask(taskId, cached);
+            } else {
+                const progressBar = document.getElementById('progressBar');
+                progressBar.style.width = '0%';
+                progressBar.style.backgroundColor = '#ff9900';
+                document.getElementById('speedLabel').style.display = 'none';
+                document.getElementById('sizeLabel').style.display = 'none';
+                document.getElementById('zipLink').style.display = 'none';
+                renderChunks(null);
+                document.getElementById('message').textContent = isRussian ? 'Загрузка статуса...' : 'Loading status...';
+                document.getElementById('currentStatus').textContent = isRussian ? 'Ожидание ответа сервера...' : 'Waiting for server...';
+                document.getElementById('log-container').innerHTML = '';
+            }
+            fetchAndUpdateTask(taskId);
+            ensurePollerRunning();
+        }
+
+        function ensurePollerRunning() {
+            if (pollerTimer !== null) return;
+            pollerTimer = setInterval(async () => {
+                pollTick += 1;
+                const active = taskHistory.filter(isTaskActive);
+                if (!active.length) {
+                    clearInterval(pollerTimer);
+                    pollerTimer = null;
+                    return;
+                }
+                const selectedEntry = selectedTaskId ? getHistoryEntry(selectedTaskId) : null;
+                if (selectedEntry && isTaskActive(selectedEntry)) {
+                    await fetchAndUpdateTask(selectedEntry.id);
+                }
+                if (pollTick % 2 === 0) {
+                    const bg = active
+                        .filter(entry => entry.id !== selectedTaskId)
+                        .slice(0, 4);
+                    await Promise.all(bg.map(entry => fetchAndUpdateTask(entry.id)));
+                }
+            }, 1500);
+        }
+
+        async function fetchAndUpdateTask(taskId) {
+            const entry = getHistoryEntry(taskId);
+            try {
+                const res = await fetch(`/progress/${encodeURIComponent(taskId)}`);
+                if (res.status === 404) {
+                    if (entry) {
+                        entry.status = 'expired';
+                        saveTaskHistory();
+                        renderTaskHistory();
+                    }
+                    if (selectedTaskId === taskId) {
+                        document.getElementById('cancelBtn').style.display = 'none';
+                        document.getElementById('message').textContent = isRussian
+                            ? 'Задача истекла или не найдена на сервере.'
+                            : 'Task expired or not found on the server.';
+                    }
+                    return;
+                }
+                if (!res.ok) return;
+                const data = await res.json();
+                taskCache.set(taskId, data);
+
+                const hadCompleted = entry && entry.status === 'completed';
+                if (entry) {
+                    entry.status = data.status || entry.status;
+                    entry.progress = Number(data.progress) || (data.status === 'completed' ? 100 : 0);
+                    entry.download_type = data.download_type || entry.download_type;
+                    entry.server_only = Boolean(data.server_only);
+                    entry.processing_mode = data.processing_mode || entry.processing_mode;
+                    entry.publish_to_telegram = Boolean(data.publish_to_telegram);
+                    entry.telegram_status = data.telegram_status || entry.telegram_status;
+                    entry.speaker_names_status = data.speaker_names_status || null;
+                    entry.has_speakers = Array.isArray(data.speakers) && data.speakers.length > 0;
+                    if (data.playlist_title) entry.label = String(data.playlist_title).slice(0, 80);
+                    saveTaskHistory();
+                    renderTaskHistory();
+                }
+
+                if (selectedTaskId === taskId) {
+                    renderSelectedTask(taskId, data);
+                    if (
+                        entry
+                        && !hadCompleted
+                        && data.status === 'completed'
+                        && !data.server_only
+                        && !data.publish_to_telegram
+                        && data.processing_mode !== 'batch'
+                        && !(Array.isArray(data.speakers) && data.speakers.length)
+                        && !entry.auto_downloaded
+                    ) {
+                        entry.auto_downloaded = true;
+                        saveTaskHistory();
+                        triggerBrowserDownload(`/get_file/${encodeURIComponent(taskId)}`);
+                    }
+                }
+            } catch (e) {
+                console.error('Progress poll error:', e);
+            }
+        }
+
+        function renderSelectedTask(taskId, data) {
+            const progressBar = document.getElementById('progressBar');
+            const message = document.getElementById('message');
+            const speedLabel = document.getElementById('speedLabel');
+            const sizeLabel = document.getElementById('sizeLabel');
+            const cancelBtn = document.getElementById('cancelBtn');
+            const hasSpeakers = Array.isArray(data.speakers) && data.speakers.length > 0;
+
+            if (!hasSpeakers) {
+                const oldPanel = document.getElementById('speaker-panel');
+                if (oldPanel) oldPanel.remove();
+            }
+
+            if (data.logs && data.logs.length > 0) {
+                const logContainer = document.getElementById('log-container');
+                logContainer.innerHTML = data.logs.map(log => `<div>${escapeHtml(log)}</div>`).join("");
+                logContainer.scrollTop = logContainer.scrollHeight;
+            }
+
+            renderChunks(data);
+
+            if (data.current_status) {
+                const distributed = data.status === 'processing' && Array.isArray(data.chunks) && data.chunks.length > 0
+                    && data.processing_mode !== 'batch';
+                document.getElementById('currentStatus').textContent = distributed
+                    ? (isRussian ? 'Распознавание по частям на нескольких серверах' : 'Transcribing in parts on several servers')
+                    : data.current_status;
+            }
+
+            if (data.status === 'queued' || data.status === 'processing') {
+                progressBar.style.backgroundColor = '#ff9900';
+                progressBar.style.width = (data.status === 'queued' ? 0 : (Number(data.progress) || 0)) + '%';
+                cancelBtn.style.display = 'block';
+                if (data.status === 'queued') {
+                    message.textContent = isRussian ? 'В очереди...' : 'Queued...';
+                } else if (data.processing_mode === 'batch') {
+                    message.textContent = isRussian
+                        ? `Скачивание плейлиста... ${Math.round(data.progress)}%`
+                        : `Downloading playlist... ${Math.round(data.progress)}%`;
+                } else if (data.download_type === 'transcript') {
+                    message.textContent = isRussian
+                        ? `Распознавание текста... ${Math.round(data.progress)}%`
+                        : `Transcribing text... ${Math.round(data.progress)}%`;
+                } else {
+                    message.textContent = isRussian
+                        ? `Загрузка... ${Math.round(data.progress)}%`
+                        : `Downloading... ${Math.round(data.progress)}%`;
+                }
+
+                if (data.status === 'processing' && data.processing_mode !== 'batch' && data.details && Object.keys(data.details).length > 0) {
+                    speedLabel.textContent = `Speed: ${data.details.speed}`;
+                    sizeLabel.textContent = `Downloaded: ${data.details.downloaded} / ${data.details.total}`;
+                    speedLabel.style.display = 'inline';
+                    sizeLabel.style.display = 'inline';
+                } else {
+                    speedLabel.style.display = 'none';
+                    sizeLabel.style.display = 'none';
+                }
+
+                if (data.status === 'processing' && data.eta_minutes && data.download_type === 'transcript') {
+                    const etaText = isRussian ? `(Осталось примерно: ${data.eta_minutes} мин.)` : `(Est. time: ${data.eta_minutes} min.)`;
+                    const baseMsg = message.textContent.split(' (')[0];
+                    message.textContent = `${baseMsg} ${etaText}`;
+                }
+            } else if (data.status === 'completed') {
+                speedLabel.style.display = 'none';
+                sizeLabel.style.display = 'none';
+                if (data.publish_to_telegram && !['completed', 'failed', 'cancelled'].includes(data.telegram_status)) {
+                    progressBar.style.backgroundColor = '#ff9900';
+                    progressBar.style.width = '100%';
+                    cancelBtn.style.display = 'block';
+                    message.textContent = isRussian ? 'Отправка в Telegram...' : 'Sending to Telegram...';
+                    return;
+                }
+                cancelBtn.style.display = 'none';
+                progressBar.style.width = '100%';
+                progressBar.style.backgroundColor = data.telegram_status === 'failed' ? 'red' : '#ff9900';
+                if (data.processing_mode === 'batch') {
+                    const summary = data.chunk_summary || {};
+                    message.textContent = data.server_only
+                        ? (isRussian ? `Готово: ${summary.completed} из ${summary.count} сохранено на сервере.` : `Done: ${summary.completed} of ${summary.count} saved on the server.`)
+                        : (isRussian ? `Готово: ${summary.completed} из ${summary.count}. Скачайте файлы по ссылкам или архивом.` : `Done: ${summary.completed} of ${summary.count}. Download the files from the links or as a ZIP.`);
+                } else if (hasSpeakers) {
+                    renderSpeakerPanel(taskId, data);
+                    message.textContent = isRussian
+                        ? 'Готово. Проверьте имена говорящих и скачайте текст.'
+                        : 'Done. Check the speaker names and download the transcript.';
+                } else if (data.telegram_status === 'failed') {
+                    message.textContent = data.telegram_error || (isRussian ? 'Не удалось отправить в Telegram' : 'Telegram delivery failed');
+                } else if (data.publish_to_telegram) {
+                    message.textContent = isRussian ? 'Видео отправлено в Telegram.' : 'Video sent to Telegram.';
+                } else {
+                    message.textContent = data.server_only
+                        ? (isRussian ? 'Готово! Файл сохранен на сервере.' : 'Done! File saved on server.')
+                        : (isRussian ? 'Готово! Можно скачать файл из списка задач ниже.' : 'Done! Download the file from the task list below.');
+                }
+            } else if (data.status === 'failed' || data.status === 'cancelled') {
+                speedLabel.style.display = 'none';
+                sizeLabel.style.display = 'none';
+                cancelBtn.style.display = 'none';
+                progressBar.style.backgroundColor = data.status === 'cancelled' ? '#aaa' : 'red';
+                message.textContent = data.error || (isRussian ? 'Ошибка или отмена' : 'Error or Cancelled');
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            updateStructuredOptionVisibility();
+            loadTaskHistory();
+            renderTaskHistory();
+            if (taskHistory.length) {
+                const firstActive = taskHistory.find(isTaskActive);
+                selectTask((firstActive || taskHistory[0]).id);
             }
         });
 
@@ -1591,11 +2148,13 @@
                 }
 
                 let taskId;
+                let taskLabel;
 
                 if (inputSource === 'file') {
                     const fileInput = document.getElementById('fileInput');
+                    const pickedFile = fileInput.files[0];
                     const formData = new FormData();
-                    formData.append('file', fileInput.files[0]);
+                    formData.append('file', pickedFile);
                     formData.append('download_type', format);
                     formData.append('structured', structured);
                     formData.append('model_size', modelSize);
@@ -1609,6 +2168,7 @@
 
                     const data = await uploadAndStartTask(formData);
                     taskId = data.task_id;
+                    taskLabel = buildTaskLabel('', pickedFile, '');
                 } else {
                     const url = document.getElementById('urlInput').value;
                     const response = await fetch('/start', {
@@ -1648,11 +2208,28 @@
 
                     const data = await response.json();
                     taskId = data.task_id;
+                    taskLabel = buildTaskLabel(url, null, playlist ? playlist.title : '');
                 }
 
-                localStorage.setItem('active_task_id', taskId);
-                document.getElementById('cancelBtn').style.display = 'block';
-                pollProgress(taskId);
+                // Re-enable submit right away so the user can enqueue more tasks.
+                btn.disabled = false;
+                updateButtonText();
+
+                upsertTaskHistory({
+                    id: taskId,
+                    label: taskLabel,
+                    download_type: format,
+                    status: 'queued',
+                    progress: 0,
+                    server_only: saveOnServer,
+                    processing_mode: selectedPlaylistItems().length ? 'batch' : null,
+                    publish_to_telegram: publishToTelegram,
+                    telegram_status: publishToTelegram ? 'requested' : 'not_requested',
+                    has_speakers: false,
+                    created_at: Date.now(),
+                    auto_downloaded: false,
+                });
+                selectTask(taskId);
             } catch (error) {
                 message.textContent = (isRussian ? "Ошибка: " : "Error: ") + error.message;
                 btn.disabled = false;
@@ -1783,132 +2360,8 @@
             zip.style.display = (!data.server_only && done > 1 && data.status !== 'processing') ? 'block' : 'none';
         }
 
-        async function pollProgress(taskId) {
-            window.currentTaskId = taskId;
-            const progressBar = document.getElementById('progressBar');
-            const message = document.getElementById('message');
-            const btn = document.getElementById('downloadBtn');
-            const speedLabel = document.getElementById('speedLabel');
-            const sizeLabel = document.getElementById('sizeLabel');
-
-            let isRedirecting = false;
-            const interval = setInterval(async () => {
-                try {
-                    const res = await fetch(`/progress/${taskId}`);
-                    const data = await res.json();
-
-                    if (data.logs && data.logs.length > 0) {
-                        const logContainer = document.getElementById('log-container');
-                        logContainer.innerHTML = data.logs.map(log => `<div>${escapeHtml(log)}</div>`).join("");
-                        logContainer.scrollTop = logContainer.scrollHeight;
-                    }
-
-                    renderChunks(data);
-
-                    if (data.current_status) {
-                        // The chunk list already shows the per-part counts.
-                        const distributed = data.status === 'processing' && Array.isArray(data.chunks) && data.chunks.length > 0
-                            && data.processing_mode !== 'batch';
-                        document.getElementById('currentStatus').textContent = distributed
-                            ? (isRussian ? 'Распознавание по частям на нескольких серверах' : 'Transcribing in parts on several servers')
-                            : data.current_status;
-                    }
-
-                    if (data.status === 'processing') {
-                        progressBar.style.width = data.progress + '%';
-                        if (data.processing_mode === 'batch') {
-                            message.textContent = isRussian
-                                ? `Скачивание плейлиста... ${Math.round(data.progress)}%`
-                                : `Downloading playlist... ${Math.round(data.progress)}%`;
-                        } else if (data.download_type === 'transcript') {
-                            message.textContent = isRussian 
-                                ? `Распознавание текста... ${Math.round(data.progress)}%` 
-                                : `Transcribing text... ${Math.round(data.progress)}%`;
-                        } else {
-                            message.textContent = isRussian 
-                                ? `Загрузка... ${Math.round(data.progress)}%` 
-                                : `Downloading... ${Math.round(data.progress)}%`;
-                        }
-
-                        if (data.processing_mode !== 'batch' && data.details && Object.keys(data.details).length > 0) {
-                            speedLabel.textContent = `Speed: ${data.details.speed}`;
-                            sizeLabel.textContent = `Downloaded: ${data.details.downloaded} / ${data.details.total}`;
-                            speedLabel.style.display = 'inline';
-                            sizeLabel.style.display = 'inline';
-                        } else {
-                            speedLabel.style.display = 'none';
-                            sizeLabel.style.display = 'none';
-                        }
-                        
-                        if (data.eta_minutes && data.download_type === 'transcript') {
-                            const etaText = isRussian ? `(Осталось примерно: ${data.eta_minutes} мин.)` : `(Est. time: ${data.eta_minutes} min.)`;
-                            // Clean up previous ETA if it exists
-                            const baseMsg = message.textContent.split(' (')[0];
-                            message.textContent = `${baseMsg} ${etaText}`;
-                        }
-                    } else if (data.status === 'completed') {
-                        if (data.publish_to_telegram && data.telegram_status !== 'completed' && data.telegram_status !== 'failed' && data.telegram_status !== 'cancelled') {
-                            message.textContent = isRussian ? 'Отправка в Telegram...' : 'Sending to Telegram...';
-                            return;
-                        }
-                        if (data.processing_mode === 'batch') {
-                            clearInterval(interval);
-                            progressBar.style.width = '100%';
-                            const summary = data.chunk_summary || {};
-                            message.textContent = data.server_only
-                                ? (isRussian ? `Готово: ${summary.completed} из ${summary.count} сохранено на сервере.` : `Done: ${summary.completed} of ${summary.count} saved on the server.`)
-                                : (isRussian ? `Готово: ${summary.completed} из ${summary.count}. Скачайте файлы по ссылкам или архивом.` : `Done: ${summary.completed} of ${summary.count}. Download the files from the links or as a ZIP.`);
-                            btn.disabled = false;
-                            document.getElementById('cancelBtn').style.display = 'none';
-                            updateButtonText();
-                            return;
-                        }
-                        if (Array.isArray(data.speakers) && data.speakers.length) {
-                            // Let the user check speaker names before downloading.
-                            progressBar.style.width = '100%';
-                            renderSpeakerPanel(taskId, data);
-                            message.textContent = isRussian
-                                ? 'Готово. Проверьте имена говорящих и скачайте текст.'
-                                : 'Done. Check the speaker names and download the transcript.';
-                            btn.disabled = false;
-                            document.getElementById('cancelBtn').style.display = 'none';
-                            updateButtonText();
-                            if (data.speaker_names_status !== 'pending') clearInterval(interval);
-                            return;
-                        }
-                        clearInterval(interval);
-                        progressBar.style.width = '100%';
-                        if (data.telegram_status === 'failed') {
-                            progressBar.style.backgroundColor = 'red';
-                            message.textContent = data.telegram_error || (isRussian ? 'Не удалось отправить в Telegram' : 'Telegram delivery failed');
-                        } else if (data.publish_to_telegram) {
-                            message.textContent = isRussian ? 'Видео отправлено в Telegram.' : 'Video sent to Telegram.';
-                        } else {
-                            message.textContent = data.server_only ? (isRussian ? 'Готово! Файл сохранен на сервере.' : 'Done! File saved on server.') : 'Download complete! Saving file...';
-                        }
-                        if (!isRedirecting && !data.server_only) {
-                            isRedirecting = true;
-                            window.location.href = `/get_file/${taskId}`;
-                        }
-                        btn.disabled = false;
-                        document.getElementById('cancelBtn').style.display = 'none';
-                        if (!data.server_only) {
-                            localStorage.removeItem('active_task_id');
-                        }
-                        updateButtonText();
-                    } else if (data.status === 'failed' || data.status === 'cancelled') {
-                        clearInterval(interval);
-                        progressBar.style.backgroundColor = data.status === 'cancelled' ? '#aaa' : 'red';
-                        message.textContent = data.error || (isRussian ? 'Ошибка или отмена' : 'Error or Cancelled');
-                        btn.disabled = false;
-                        document.getElementById('cancelBtn').style.display = 'none';
-                        localStorage.removeItem('active_task_id');
-                        updateButtonText();
-                    }
-                } catch (e) {
-                    console.error(e);
-                }
-            }, 1000);
+        function pollProgress(taskId) {
+            selectTask(taskId);
         }
 
         function updateSpeakerOptions() {
@@ -1989,8 +2442,12 @@
                 if (serverOnly) {
                     document.getElementById('message').textContent = isRussian ? 'Имена сохранены в файле на сервере.' : 'Names saved to the file on the server.';
                 } else {
-                    localStorage.removeItem('active_task_id');
-                    window.location.href = `/get_file/${taskId}`;
+                    const entry = getHistoryEntry(taskId);
+                    if (entry) {
+                        entry.auto_downloaded = true;
+                        saveTaskHistory();
+                    }
+                    triggerBrowserDownload(`/get_file/${encodeURIComponent(taskId)}`);
                 }
             } catch (e) {
                 document.getElementById('message').textContent = (isRussian ? 'Не удалось применить имена: ' : 'Could not apply names: ') + e.message;
@@ -2145,26 +2602,32 @@
         // Initialize visibility on load
         // No-op here, consolidated above
 
-        async function cancelDownload() {
-            const taskId = localStorage.getItem('active_task_id');
+        async function cancelTaskById(taskId) {
             if (!taskId) return;
-            
-            if (confirm(isRussian ? "Отменить загрузку?" : "Cancel download?")) {
-                try {
-                    const response = await fetch(`/cancel/${taskId}`, { method: 'POST' });
-                    const result = await response.json();
-                    if (!result.success) {
-                        alert(result.error || "Failed to cancel");
-                    }
-                } catch (e) {
-                    console.error("Cancel failed:", e);
+            if (!confirm(isRussian ? "Отменить загрузку?" : "Cancel download?")) return;
+            try {
+                const response = await fetch(`/cancel/${encodeURIComponent(taskId)}`, { method: 'POST' });
+                const result = await response.json();
+                if (!result.success) {
+                    alert(result.error || "Failed to cancel");
+                    return;
                 }
-
-                const logSummary2 = document.getElementById('logSummary');
-                if (logSummary2) logSummary2.textContent = 'Технические логи';
-                const copyLogsBtn2 = document.getElementById('copyLogsBtn');
-                if (copyLogsBtn2) copyLogsBtn2.textContent = 'Копировать логи';
+                const entry = getHistoryEntry(taskId);
+                if (entry) {
+                    entry.status = 'cancelled';
+                    saveTaskHistory();
+                    renderTaskHistory();
+                }
+                if (selectedTaskId === taskId) {
+                    await fetchAndUpdateTask(taskId);
+                }
+            } catch (e) {
+                console.error("Cancel failed:", e);
             }
+        }
+
+        async function cancelDownload() {
+            await cancelTaskById(selectedTaskId);
         }
     </script>
 </body>

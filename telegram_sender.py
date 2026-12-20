@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -16,6 +17,15 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def _secure_session_file(session_path: str) -> None:
+    for candidate in (session_path, session_path + ".session"):
+        if os.path.exists(candidate):
+            try:
+                os.chmod(candidate, stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
 
 
 def _credentials() -> tuple[int, str, str]:
@@ -229,6 +239,7 @@ async def _publish_video_async(file_path: str) -> int:
     thumbnail_path = build_video_thumbnail(file_path, choose_thumbnail_seek(file_path, duration))
     client = TelegramClient(session_path, api_id, api_hash)
     await client.connect()
+    _secure_session_file(session_path)
     try:
         if not await client.is_user_authorized():
             raise RuntimeError("Telegram account is not authorized; complete telegram_auth.py first")
@@ -252,6 +263,7 @@ async def _publish_video_async(file_path: str) -> int:
         return int(message.id)
     finally:
         await client.disconnect()
+        _secure_session_file(session_path)
         if thumbnail_path:
             try:
                 os.remove(thumbnail_path)
@@ -270,6 +282,7 @@ async def _send_text_async(text: str, chat_id: int | str | None = None) -> int:
         os.makedirs(session_parent, exist_ok=True)
     client = TelegramClient(session_path, api_id, api_hash)
     await client.connect()
+    _secure_session_file(session_path)
     try:
         if not await client.is_user_authorized():
             raise RuntimeError("Telegram account is not authorized; complete telegram_auth.py first")
@@ -277,6 +290,7 @@ async def _send_text_async(text: str, chat_id: int | str | None = None) -> int:
         return int(message.id)
     finally:
         await client.disconnect()
+        _secure_session_file(session_path)
 
 
 def send_message(text: str, chat_id: int | str | None = None) -> int:

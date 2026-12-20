@@ -7,3 +7,5 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/opt/phdownloader/venv/bin/pip install -q -U --pre "yt-dlp[default,curl-cffi]"
 ExecStartPost=/opt/phdownloader/venv/bin/yt-dlp --version
+# Reload the running API so gunicorn workers pick up the updated yt_dlp module.
+ExecStartPost=-/bin/systemctl try-restart phdownloader-api.service

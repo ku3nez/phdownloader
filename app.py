@@ -1,4 +1,6 @@
 import builtins
+import hashlib
+import json
 import os
 import shutil
 import threading
@@ -16,6 +18,10 @@ from cluster_config import (
     DEFAULT_VIDEO_QUALITY,
     ENABLE_SAVE_ON_SERVER,
     FILE_EXPIRATION_SECONDS,
+    INSPECT_CACHE_TTL_SECONDS,
+    INSPECT_MAX_CONCURRENCY,
+    MIN_FREE_DISK_GB,
+    RECONCILE_INTERVAL_SECONDS,
     RQ_DEFAULT_QUEUE_NAME,
     RQ_PORNHUB_QUEUE_NAME,
     RQ_TELEGRAM_QUEUE_NAME,
@@ -54,8 +60,17 @@ app = Flask(__name__)
 # Uploads larger than this are refused before they reach the disk.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", 1024 ** 3))
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
-app.secret_key = "supersecretkey"
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or os.urandom(32)
 store = TaskStore()
+_inspect_semaphore = threading.BoundedSemaphore(INSPECT_MAX_CONCURRENCY)
+
+
+def is_valid_task_id(task_id: str) -> bool:
+    try:
+        parsed = uuid.UUID(str(task_id))
+    except (ValueError, AttributeError, TypeError):
+        return False
+    return str(parsed) == str(task_id).lower()
 
 
 def log_event(scope: str, message: str) -> None:
@@ -132,9 +147,11 @@ def mark_stalled_task_failed(task_id: str, task: dict, now: float, waiting: bool
     log_event("watchdog", f"marked stalled task failed task_id={task_id} stalled_for={stalled_for}s")
 
 
-def reconcile_distributed_task(task_id: str) -> dict | None:
+def reconcile_distributed_task(task_id: str, force: bool = False) -> dict | None:
     task = store.get_task(task_id)
     if not task or task.get("processing_mode") != "distributed" or task.get("status") != "processing":
+        return task
+    if not force and not store.should_reconcile(task_id, RECONCILE_INTERVAL_SECONDS):
         return task
     changed = False
     for chunk in task.get("chunks", []):
@@ -168,6 +185,14 @@ def reconcile_distributed_task(task_id: str) -> dict | None:
             )
             changed = True
     if not changed:
+        summary = store.summarize_chunks(task_id)
+        if summary["count"] > 0 and summary["completed"] == summary["count"] and summary["failed"] == 0:
+            try:
+                if store.redis.set(f"phd:task:{task_id}:finalize-enqueued", "1", nx=True, ex=60):
+                    store.enqueue("worker.try_finalize_distributed_transcription", task_id, queue_name=RQ_TRANSCRIPT_QUEUE_NAME)
+                    store.append_log(task_id, f"[{task_id}] Re-enqueued finalization for completed chunks")
+            except Exception as exc:
+                log_event("reconcile", f"failed to re-enqueue finalization task_id={task_id}: {exc}")
         return task
     summary = store.summarize_chunks(task_id)
     if summary["failed"] > 0:
@@ -346,6 +371,20 @@ def keep_out_of_search(response):
     # engines or leak its address through the Referer header.
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' data:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "object-src 'none'; "
+        "form-action 'self'"
+    )
     return response
 
 
@@ -364,22 +403,80 @@ def upload_too_large(_error):
 def refuse_banned_clients():
     if request.endpoint in (None, "static", "health"):
         return None
-    if abuse_guard.is_banned(store.redis, abuse_guard.client_ip(request)):
-        return jsonify({"error": "Access denied"}), 403
+    try:
+        if abuse_guard.is_banned(store.redis, abuse_guard.client_ip(request)):
+            return jsonify({"error": "Access denied"}), 403
+    except Exception as exc:
+        log_event("HTTP", f"ban check skipped due to Redis error: {exc}")
     return None
+
+
+def _free_disk_gb(path: str) -> float | None:
+    try:
+        usage = shutil.disk_usage(path)
+        return round(usage.free / (1024 ** 3), 2)
+    except OSError:
+        return None
+
+
+def _cookie_health() -> dict | None:
+    cookie_file = os.getenv("YT_DLP_COOKIE_FILE", "").strip()
+    if not cookie_file:
+        return None
+    status_path = os.path.join(os.path.dirname(cookie_file) or ".", "status.json")
+    if not os.path.isfile(status_path):
+        return None
+    try:
+        with open(status_path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        updated_at = int(data.get("updated_at") or 0)
+        return {
+            "ok": bool(data.get("check_ok")),
+            "signed_in": bool(data.get("signed_in")),
+            "age_seconds": max(0, int(time.time()) - updated_at) if updated_at else None,
+        }
+    except Exception:
+        return None
 
 
 @app.route("/health")
 def health():
-    """Readiness for a load balancer or a monitoring probe: queue and storage."""
+    """Readiness for a load balancer or a monitoring probe: queue, storage, disk and workers."""
     redis_ok = False
     try:
         redis_ok = bool(store.redis.ping())
     except Exception:
         pass
     storage_ok = os.path.isdir(SHARED_STORAGE_ROOT) and os.access(SHARED_STORAGE_ROOT, os.W_OK)
+    storage_free = _free_disk_gb(SHARED_STORAGE_ROOT) if storage_ok else None
+    tmp_dir = os.getenv("PHD_DOWNLOAD_TMP_DIR") or "/var/tmp/phd-downloads"
+    tmp_free = _free_disk_gb(tmp_dir) if os.path.isdir(tmp_dir) else None
+    low_disk = any(val is not None and val < MIN_FREE_DISK_GB for val in (storage_free, tmp_free))
+    workers = {}
+    if redis_ok:
+        workers = store.get_queue_worker_counts({
+            "default": RQ_DEFAULT_QUEUE_NAME,
+            "transcript": RQ_TRANSCRIPT_QUEUE_NAME,
+            "youtube": RQ_YOUTUBE_QUEUE_NAME,
+            "pornhub": RQ_PORNHUB_QUEUE_NAME,
+            "telegram": RQ_TELEGRAM_QUEUE_NAME,
+        })
     ok = redis_ok and storage_ok
-    return jsonify({"status": "ok" if ok else "degraded", "redis": redis_ok, "storage": storage_ok}), 200 if ok else 503
+    payload = {
+        "status": "ok" if ok else "degraded",
+        "redis": redis_ok,
+        "storage": storage_ok,
+        "disk": {
+            "storage_free_gb": storage_free,
+            "tmp_free_gb": tmp_free,
+            "low_disk": low_disk,
+        },
+        "workers": workers,
+    }
+    cookie_status = _cookie_health()
+    if cookie_status is not None:
+        payload["cookies"] = cookie_status
+    return jsonify(payload), 200 if ok else 503
 
 
 @app.route("/")
@@ -398,6 +495,9 @@ def start_download():
     if abuse_guard.over_limit(store.redis, "start", client):
         log_event("HTTP", f"POST /start rate limited client={client}")
         return jsonify({"error": "Слишком много запросов, попробуйте позже. / Too many requests, try again later."}), 429
+    if abuse_guard.active_tasks_exceeded(store.redis, client, store):
+        log_event("HTTP", f"POST /start active task limit reached client={client}")
+        return jsonify({"error": "Слишком много активных задач одновременно, дождитесь завершения текущих. / Too many active tasks, please wait for current ones to finish."}), 429
     log_event("HTTP", f"POST /start remote_addr={request.remote_addr} is_json={request.is_json} headers=[{summarize_headers()}]")
     if request.is_json:
         url = request.json.get("url")
@@ -506,6 +606,7 @@ def start_download():
         "telegram_status": "requested" if publish_to_telegram else "not_requested",
     }
     store.save_task(task_id, task)
+    abuse_guard.register_active_task(store.redis, client, task_id)
     store.append_log(task_id, f"[{task_id}] Task created on API node remote_addr={client}")
 
     try:
@@ -636,17 +737,37 @@ def inspect_link():
     except url_guard.BlockedURL:
         abuse_guard.note_rejected(store.redis, client)
         return jsonify({"kind": "unknown"})
+    cache_key = f"phd:inspect:{hashlib.sha256(url.encode('utf-8')).hexdigest()}"
+    if INSPECT_CACHE_TTL_SECONDS > 0:
+        try:
+            cached = store.redis.get(cache_key)
+            if cached:
+                return jsonify(json.loads(cached))
+        except Exception:
+            pass
+    if not _inspect_semaphore.acquire(blocking=False):
+        return jsonify({"kind": "unknown", "error": "busy"}), 429
     try:
         from media_inspect import inspect_url
 
-        return jsonify(inspect_url(url))
+        result = inspect_url(url)
+        if INSPECT_CACHE_TTL_SECONDS > 0 and isinstance(result, dict) and result.get("kind") != "unknown":
+            try:
+                store.redis.set(cache_key, json.dumps(result, ensure_ascii=False), ex=INSPECT_CACHE_TTL_SECONDS)
+            except Exception:
+                pass
+        return jsonify(result)
     except Exception as exc:
         log_event("inspect", f"failed url={url}: {exc}")
         return jsonify({"kind": "unknown", "error": str(exc)[:300]})
+    finally:
+        _inspect_semaphore.release()
 
 
 @app.route("/progress/<task_id>")
 def get_progress(task_id: str):
+    if not is_valid_task_id(task_id):
+        return jsonify({"error": "Task not found"}), 404
     task = reconcile_distributed_task(task_id)
     if task and task.get("processing_mode") == batch.BATCH_MODE:
         task = batch.reconcile(store, task_id)
@@ -662,12 +783,21 @@ def get_progress(task_id: str):
 
 @app.route("/cancel/<task_id>", methods=["POST"])
 def cancel_task(task_id: str):
+    if not is_valid_task_id(task_id):
+        return jsonify({"error": "Task not found"}), 404
+    client = abuse_guard.client_ip(request)
+    if abuse_guard.over_limit(store.redis, "cancel", client):
+        return jsonify({"error": "Too many requests"}), 429
     task = store.get_task(task_id) or {}
     if store.cancel_task(task_id):
         # A queued job must leave the queue too, otherwise its worker starts
         # later and overwrites the cancelled status with "processing".
         store.cancel_job(task.get("rq_job_id"))
         store.cancel_job(task.get("telegram_job_id"))
+        for chunk in task.get("chunks") or []:
+            store.cancel_job(chunk.get("rq_job_id"))
+            if chunk.get("status") in {"queued", "processing"}:
+                store.update_chunk(task_id, chunk["chunk_id"], status="cancelled", last_status="Task cancelled by user")
         remove_active_marker(task_id)
         store.append_log(task_id, f"[{task_id}] Task cancelled via HTTP")
         return jsonify({"success": True})
@@ -680,8 +810,15 @@ def rename_task_speakers(task_id: str):
     """Rewrite the transcript with the given speaker names."""
     from diarization import rename_speakers
 
+    if not is_valid_task_id(task_id):
+        return jsonify({"error": "Transcript with speakers not found"}), 404
+    client = abuse_guard.client_ip(request)
+    if abuse_guard.over_limit(store.redis, "speakers", client):
+        return jsonify({"error": "Too many requests"}), 429
     task = store.get_task(task_id)
     if not task or task.get("status") != "completed" or not task.get("speaker_raw_path") or not task.get("filename"):
+        return jsonify({"error": "Transcript with speakers not found"}), 404
+    if not is_inside_task(task_id, task["speaker_raw_path"]) or not is_inside_task(task_id, task["filename"]):
         return jsonify({"error": "Transcript with speakers not found"}), 404
     payload = request.get_json(silent=True) or {}
     names = {}
@@ -705,6 +842,8 @@ def rename_task_speakers(task_id: str):
 
 @app.route("/get_file/<task_id>")
 def get_file(task_id: str):
+    if not is_valid_task_id(task_id):
+        return "File not ready or task not found", 404
     task = store.get_task(task_id)
     item_id = request.args.get("item")
     if task and item_id:
@@ -713,7 +852,13 @@ def get_file(task_id: str):
         if chunk.get("status") == "completed" and path and os.path.exists(path) and is_inside_task(task_id, path):
             return send_file(path, as_attachment=True)
         return "File not ready or task not found", 404
-    if not task or task.get("status") != "completed" or not task.get("filename"):
+    if (
+        not task
+        or task.get("status") != "completed"
+        or not task.get("filename")
+        or not os.path.exists(task["filename"])
+        or not is_inside_task(task_id, task["filename"])
+    ):
         log_event("HTTP", f"GET /get_file/{task_id} -> 404 status={task.get('status') if task else None} filename={task.get('filename') if task else None}")
         return "File not ready or task not found", 404
     return send_file(task["filename"], as_attachment=True)
@@ -751,6 +896,11 @@ def get_zip(task_id: str):
     import zipfile
     from urllib.parse import quote
 
+    if not is_valid_task_id(task_id):
+        return "Task not found", 404
+    client = abuse_guard.client_ip(request)
+    if abuse_guard.over_limit(store.redis, "zip", client):
+        return "Too many requests", 429
     task = store.get_task(task_id)
     if not task or task.get("processing_mode") != batch.BATCH_MODE:
         return "Task not found", 404
@@ -762,9 +912,18 @@ def get_zip(task_id: str):
 
     def generate():
         sink = _ZipSink()
+        used_names: dict[str, int] = {}
         with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
             for path in paths:
-                with open(path, "rb") as source, archive.open(os.path.basename(path), "w", force_zip64=True) as target:
+                base = os.path.basename(path)
+                count = used_names.get(base, 0)
+                used_names[base] = count + 1
+                if count:
+                    stem, ext = os.path.splitext(base)
+                    entry_name = f"{stem} ({count + 1}){ext}"
+                else:
+                    entry_name = base
+                with open(path, "rb") as source, archive.open(entry_name, "w", force_zip64=True) as target:
                     while True:
                         block = source.read(1024 * 1024)
                         if not block:

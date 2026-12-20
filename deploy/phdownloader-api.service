@@ -3,7 +3,8 @@ Description=phdownloader API
 After=network.target
 
 [Service]
-User=root
+User=phdownloader
+Group=phdownloader
 WorkingDirectory=/opt/phdownloader
 EnvironmentFile=/opt/phdownloader/.env
 # PORT defaults to 5008; a value in .env overrides this Environment= line.
@@ -11,6 +12,16 @@ Environment=PORT=5008
 ExecStart=/opt/phdownloader/venv/bin/gunicorn -w 2 -k gthread --threads 8 -b "0.0.0.0:${PORT}" --timeout 600 --graceful-timeout 30 --keep-alive 5 --access-logfile - app:app
 Restart=always
 RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=-/var/lib/phdownloader -/var/tmp/phd-downloads -/opt/phdownloader/downloads -/opt/phdownloader
 StandardOutput=append:/var/log/phdownloader-api.log
 StandardError=append:/var/log/phdownloader-api.log
 Environment=PYTHONUNBUFFERED=1

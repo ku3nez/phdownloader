@@ -29,17 +29,37 @@ def _allowed_local():
         if ":" in item:
             host, port = item.rsplit(":", 1)
             if port.isdigit():
-                allowed.add((host, int(port)))
+                allowed.add((host.strip(), int(port)))
     for name in ("YT_DLP_YOUTUBE_PROXY", "YT_DLP_PROXY"):
         proxy = os.getenv(name)
         if proxy:
-            parsed = urllib.parse.urlparse(proxy)
+            parsed = urllib.parse.urlparse(proxy.strip())
             if parsed.hostname and parsed.port:
                 allowed.add((parsed.hostname, parsed.port))
+    for item in os.getenv("YT_DLP_YOUTUBE_PROXIES", "").replace("\n", ",").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        _, separator, proxy = item.partition("=")
+        proxy = (proxy if separator else item).strip()
+        if not proxy:
+            continue
+        parsed = urllib.parse.urlparse(proxy)
+        if parsed.hostname and parsed.port:
+            allowed.add((parsed.hostname, parsed.port))
     return allowed
 
 
+_EXTRA_ALLOWED = set()
 ALLOWED_LOCAL = _allowed_local()
+
+
+def refresh_allowed_local():
+    """Reload local endpoint allow-list from environment, keeping extra entries."""
+    ALLOWED_LOCAL.clear()
+    ALLOWED_LOCAL.update(_allowed_local())
+    ALLOWED_LOCAL.update(_EXTRA_ALLOWED)
+    return ALLOWED_LOCAL
 
 
 def _public(address):
@@ -49,12 +69,25 @@ def _public(address):
         return False
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast
+    return (
+        ip.is_global
+        and not (
+            ip.is_multicast
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    )
 
 
 def check_public_url(url):
     """Raise BlockedURL unless url is http(s) to a public host."""
-    parsed = urllib.parse.urlparse(str(url or "").strip())
+    raw = str(url or "").strip()
+    if any(ord(ch) < 32 for ch in raw):
+        raise BlockedURL("Invalid control characters in URL")
+    parsed = urllib.parse.urlparse(raw)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise BlockedURL("Only http(s) links are supported")
     host = parsed.hostname.lower().rstrip(".")
@@ -65,7 +98,7 @@ def check_public_url(url):
     except ValueError:
         raise BlockedURL("Invalid port")
     try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+        infos = _original_getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
         raise BlockedURL("The site's address could not be found")
     if not infos or not all(_public(info[4][0]) for info in infos):
@@ -84,7 +117,7 @@ def _guarded_getaddrinfo(host, port, *args, **kwargs):
         port_number = 0
     if (str(host), port_number) in ALLOWED_LOCAL:
         return infos
-    safe = [info for info in infos if _public(info[4][0]) or (info[4][0], port_number) in ALLOWED_LOCAL]
+    safe = [info for info in infos if _public(info[4][0])]
     if not safe:
         raise socket.gaierror(socket.EAI_NONAME, f"Blocked non-public address for {host}")
     return safe
@@ -95,11 +128,18 @@ def install(extra_allowed=()):
 
     extra_allowed: (host, port) pairs the process itself needs, e.g. Redis.
     """
+    refresh_allowed_local()
     for host, port in extra_allowed:
+        if not host:
+            continue
+        pair = (str(host), int(port))
+        _EXTRA_ALLOWED.add(pair)
+        ALLOWED_LOCAL.add(pair)
         try:
             for info in _original_getaddrinfo(host, port):
-                ALLOWED_LOCAL.add((info[4][0], int(port)))
+                resolved = (info[4][0], int(port))
+                _EXTRA_ALLOWED.add(resolved)
+                ALLOWED_LOCAL.add(resolved)
         except Exception:
             pass
-        ALLOWED_LOCAL.add((host, int(port)))
     socket.getaddrinfo = _guarded_getaddrinfo

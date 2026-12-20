@@ -52,12 +52,22 @@ def _installed(package: str) -> str | None:
 
 
 def _pinned_onnx_asr_commit() -> str | None:
-    """The git commit deploy/setup.sh installs for GigaAM v4 support."""
+    """The git commit deploy/setup.sh installs for GigaAM v4 support, if pinned to git."""
     try:
         text = (ROOT / "deploy" / "setup.sh").read_text(encoding="utf-8")
     except OSError:
         return None
     match = re.search(r"onnx-asr\.git@([0-9a-f]{7,40})", text)
+    return match.group(1) if match else None
+
+
+def _pinned_onnx_asr_version() -> str | None:
+    """The PyPI version deploy/setup.sh pins for onnx-asr, if any."""
+    try:
+        text = (ROOT / "deploy" / "setup.sh").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    match = re.search(r"onnx-asr(?:\[[^\]]+\])?==([0-9A-Za-z._-]+)", text)
     return match.group(1) if match else None
 
 
@@ -88,11 +98,12 @@ def collect(warnings: list[str]) -> dict:
         except Exception as exc:
             warnings.append(f"HF {repo}: {exc}")
 
-    try:
-        commit = _get_json(f"https://api.github.com/repos/{ONNX_ASR_REPO}/commits/main")
-        current["onnx_asr_main"] = commit.get("sha") or ""
-    except Exception as exc:
-        warnings.append(f"GitHub {ONNX_ASR_REPO}: {exc}")
+    if _pinned_onnx_asr_commit():
+        try:
+            commit = _get_json(f"https://api.github.com/repos/{ONNX_ASR_REPO}/commits/main")
+            current["onnx_asr_main"] = commit.get("sha") or ""
+        except Exception as exc:
+            warnings.append(f"GitHub {ONNX_ASR_REPO}: {exc}")
 
     return current
 
@@ -112,10 +123,16 @@ def compare(previous: dict, current: dict) -> list[str]:
         if old and sha and old != sha:
             changes.append(f"model {name} updated ({old[:7]} → {sha[:7]})")
     old_main = previous.get("onnx_asr_main")
-    pinned = _pinned_onnx_asr_commit()
+    pinned_commit = _pinned_onnx_asr_commit()
     new_main = current.get("onnx_asr_main")
-    if pinned and new_main and old_main and old_main != new_main:
-        changes.append(f"onnx-asr main advanced ({old_main[:7]} → {new_main[:7]}, pinned {pinned[:7]})")
+    if pinned_commit and new_main and old_main and old_main != new_main:
+        changes.append(f"onnx-asr main advanced ({old_main[:7]} → {new_main[:7]}, pinned {pinned_commit[:7]})")
+    pinned_version = _pinned_onnx_asr_version()
+    new_onnx_latest = current["packages"].get("latest:onnx-asr")
+    if pinned_version and new_onnx_latest and new_onnx_latest != pinned_version:
+        note = f"onnx-asr: latest {new_onnx_latest} differs from setup.sh pin {pinned_version}"
+        if not any(c.startswith("onnx-asr: new release ") for c in changes) and previous.get("onnx_asr_pin") != f"{pinned_version}:{new_onnx_latest}":
+            changes.append(note)
     return changes
 
 
@@ -132,6 +149,10 @@ def main() -> int:
         except Exception as exc:
             warnings.append(f"state file: {exc}")
 
+    pinned_version = _pinned_onnx_asr_version()
+    latest_onnx = current["packages"].get("latest:onnx-asr")
+    if pinned_version and latest_onnx:
+        current["onnx_asr_pin"] = f"{pinned_version}:{latest_onnx}"
     if warnings:
         print("warnings: " + "; ".join(warnings), file=sys.stderr)
 

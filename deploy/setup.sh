@@ -235,12 +235,103 @@ PY
 fi
 
 # ---------------------------------------------------------------------------
-# 5. systemd services
+# 5. systemd services and runtime user
 # ---------------------------------------------------------------------------
 log "Services"
+PHD_UID="${PHD_UID:-975}"
+PHD_GID="${PHD_GID:-975}"
+if ! getent group phdownloader >/dev/null 2>&1; then
+  if getent group "$PHD_GID" >/dev/null 2>&1; then
+    groupadd --system phdownloader
+  else
+    groupadd --system -g "$PHD_GID" phdownloader
+  fi
+fi
+if ! getent passwd phdownloader >/dev/null 2>&1; then
+  if getent passwd "$PHD_UID" >/dev/null 2>&1; then
+    useradd --system -g phdownloader --create-home --home-dir /var/lib/phdownloader --shell /usr/sbin/nologin phdownloader
+  else
+    useradd --system -u "$PHD_UID" -g phdownloader --create-home --home-dir /var/lib/phdownloader --shell /usr/sbin/nologin phdownloader
+  fi
+  echo "Created the phdownloader system user (uid=$(id -u phdownloader), gid=$(id -g phdownloader))"
+fi
+install -d -m 750 -o phdownloader -g phdownloader /var/lib/phdownloader
+if [ -d /root/.cache/huggingface ] && [ ! -e /var/lib/phdownloader/hf ]; then
+  mv /root/.cache/huggingface /var/lib/phdownloader/hf
+  chown -R phdownloader:phdownloader /var/lib/phdownloader/hf
+  echo "Migrated Hugging Face cache to /var/lib/phdownloader/hf"
+else
+  install -d -m 750 -o phdownloader -g phdownloader /var/lib/phdownloader/hf
+fi
+
+# Restrict secrets in .env to root and the phdownloader group.
+chown root:phdownloader "$ENV_FILE"
+chmod 640 "$ENV_FILE"
+
+STORAGE_DIR="$(env_value SHARED_STORAGE_ROOT)"; STORAGE_DIR="${STORAGE_DIR:-$PROJECT_DIR/downloads}"
+TMP_DOWNLOAD_DIR="$(env_value PHD_DOWNLOAD_TMP_DIR)"; TMP_DOWNLOAD_DIR="${TMP_DOWNLOAD_DIR:-/var/tmp/phd-downloads}"
+TELEGRAM_SESSION="$(env_value TELEGRAM_SESSION_PATH)"; TELEGRAM_SESSION="${TELEGRAM_SESSION:-$PROJECT_DIR/telegram.session}"
+TELEGRAM_SESSION_DIR="$(dirname "$TELEGRAM_SESSION")"
+COOKIE_FILE_SETTING="$(env_value YT_DLP_COOKIE_FILE)"
+
+mkdir -p "$STORAGE_DIR" "$STORAGE_DIR/tasks" "$TMP_DOWNLOAD_DIR"
+chown phdownloader:phdownloader "$TMP_DOWNLOAD_DIR" 2>/dev/null || true
+chmod 750 "$TMP_DOWNLOAD_DIR" 2>/dev/null || true
+# Shared network mounts (NFS/GlusterFS) may enforce squash rules; never fail setup.
+chown phdownloader:phdownloader "$STORAGE_DIR" "$STORAGE_DIR/tasks" 2>/dev/null || true
+chown -R phdownloader:phdownloader "$STORAGE_DIR/tasks" 2>/dev/null || true
+for shared_log in "$STORAGE_DIR/download_links.log" "$STORAGE_DIR/transcripts.log"; do
+  if [ -e "$shared_log" ]; then
+    chown phdownloader:phdownloader "$shared_log" 2>/dev/null || true
+    chmod 640 "$shared_log" 2>/dev/null || true
+  fi
+done
+if [ -d "$STORAGE_DIR/cookies" ]; then
+  chown root:phdownloader "$STORAGE_DIR/cookies" 2>/dev/null || true
+  chmod 750 "$STORAGE_DIR/cookies" 2>/dev/null || true
+  if [ -f "$STORAGE_DIR/cookies/youtube.txt" ]; then
+    chgrp phdownloader "$STORAGE_DIR/cookies/youtube.txt" 2>/dev/null || true
+    chmod 640 "$STORAGE_DIR/cookies/youtube.txt" 2>/dev/null || true
+  fi
+  if [ -f "$STORAGE_DIR/cookies/status.json" ]; then
+    chmod 644 "$STORAGE_DIR/cookies/status.json" 2>/dev/null || true
+  fi
+fi
+if [ -n "$COOKIE_FILE_SETTING" ]; then
+  case "$COOKIE_FILE_SETTING" in
+    /*) LOCAL_COOKIE_PATH="$COOKIE_FILE_SETTING" ;;
+    *) LOCAL_COOKIE_PATH="$PROJECT_DIR/$COOKIE_FILE_SETTING" ;;
+  esac
+  if [ -f "$LOCAL_COOKIE_PATH" ]; then
+    chgrp phdownloader "$LOCAL_COOKIE_PATH" 2>/dev/null || true
+    chmod 640 "$LOCAL_COOKIE_PATH" 2>/dev/null || true
+  fi
+fi
+for session_file in "$TELEGRAM_SESSION" "${TELEGRAM_SESSION}.session"; do
+  if [ -f "$session_file" ]; then
+    chown phdownloader:phdownloader "$session_file" 2>/dev/null || true
+    chmod 600 "$session_file" 2>/dev/null || true
+  fi
+done
+
+# Preserve cluster allow-list outside the git checkout.
+install -d -m 755 /etc/phdownloader
+if [ ! -f /etc/phdownloader/cluster-ips ] && [ -f "$PROJECT_DIR/deploy/phd-cluster-ips" ]; then
+  install -m 644 "$PROJECT_DIR/deploy/phd-cluster-ips" /etc/phdownloader/cluster-ips
+  echo "Copied cluster allow-list to /etc/phdownloader/cluster-ips"
+fi
+
+RW_PATHS="-/var/lib/phdownloader -${TMP_DOWNLOAD_DIR} -${STORAGE_DIR} -${PROJECT_DIR}"
+if [ -n "$TELEGRAM_SESSION_DIR" ] && [ "$TELEGRAM_SESSION_DIR" != "$PROJECT_DIR" ] && [ "$TELEGRAM_SESSION_DIR" != "/var/lib/phdownloader" ]; then
+  RW_PATHS="${RW_PATHS} -${TELEGRAM_SESSION_DIR}"
+fi
+
 for unit in phdownloader-api.service phdownloader-worker.service \
   phdownloader-ytdlp-update.service phdownloader-ytdlp-update.timer; do
   install_unit "$unit"
+done
+for unit in phdownloader-api.service phdownloader-worker.service; do
+  sed -i "s#^ReadWritePaths=.*#ReadWritePaths=${RW_PATHS}#" "/etc/systemd/system/$unit"
 done
 # The update report runs where the Telegram session lives (the API node).
 if [ "$ROLE" != worker ]; then
@@ -249,16 +340,42 @@ if [ "$ROLE" != worker ]; then
   done
 fi
 touch /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
+chown phdownloader:adm /var/log/phdownloader-api.log /var/log/phdownloader-worker.log 2>/dev/null \
+  || chown phdownloader:phdownloader /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
 chmod 640 /var/log/phdownloader-api.log /var/log/phdownloader-worker.log
+
+if [ -d /etc/logrotate.d ]; then
+  cat >/etc/logrotate.d/phdownloader <<'EOF'
+/var/log/phdownloader-api.log /var/log/phdownloader-worker.log {
+    weekly
+    rotate 8
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+  chmod 644 /etc/logrotate.d/phdownloader
+fi
 
 if [ "${systemd_redis:-no}" = yes ]; then
   systemctl daemon-reload
   systemctl enable --now phdownloader-redis
+  redis_ready=no
   for _ in $(seq 1 20); do
-    redis-cli -u "$REDIS_URL_VALUE" ping >/dev/null 2>&1 && break
+    if "$VENV_DIR/bin/python" - "$ENV_FILE" <<'PY' 2>/dev/null
+import os, sys
+from dotenv import load_dotenv
+from redis import Redis
+
+load_dotenv(sys.argv[1])
+sys.exit(0 if Redis.from_url(os.environ["REDIS_URL"]).ping() else 1)
+PY
+    then redis_ready=yes; break; fi
     sleep 1
   done
-  redis-cli -u "$REDIS_URL_VALUE" ping >/dev/null 2>&1 \
+  [ "$redis_ready" = yes ] \
     || die "local Redis did not start; see journalctl -u phdownloader-redis"
   echo "Redis is up: $REDIS_ADDRESS"
 fi

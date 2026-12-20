@@ -7,7 +7,13 @@ import threading
 from dotenv import load_dotenv
 import builtins
 
-from asr_routing import DEFAULT_WHISPER_MODEL, asr_engine_for_language, normalize_language, normalize_whisper_model
+from asr_routing import (
+    DEFAULT_WHISPER_MODEL,
+    LANG_DETECT_WHISPER_MODEL,
+    asr_engine_for_language,
+    normalize_language,
+    normalize_whisper_model,
+)
 from media_urls import is_threads_url, is_youtube_url, pornhub_domain
 import youtube_egress
 
@@ -207,7 +213,7 @@ def detect_language(audio_path, max_seconds=300, progress=None):
     stop = threading.Event()
     _heartbeat("Detecting language: still loading the model", report, stop)
     try:
-        model = WhisperModel(DEFAULT_WHISPER_MODEL, device='cpu', compute_type='int8', cpu_threads=asr_cpu_threads())
+        model = WhisperModel(LANG_DETECT_WHISPER_MODEL, device='cpu', compute_type='int8', cpu_threads=asr_cpu_threads())
     finally:
         stop.set()
     report("Detecting language: analysing the sample...")
@@ -842,7 +848,7 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
         'socket_timeout': 60,
         'nocontinue': False,
         'hls_prefer_native': True,
-        'nocheckcertificate': True,
+        'nocheckcertificate': os.getenv('YT_DLP_NO_CHECK_CERTIFICATE', 'false').lower() == 'true',
         'ignoreerrors': False,
         'log_t_steps': True,
         'extractor_args': {
@@ -876,6 +882,9 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
         'js_runtimes': {runtime: {} for runtime in js_runtimes} or None,
         'remote_components': ['ejs:github'],
     }
+    max_download_bytes = int(os.getenv('MAX_DOWNLOAD_BYTES', 4 * 1024 ** 3))
+    if max_download_bytes > 0:
+        ydl_opts['max_filesize'] = max_download_bytes
 
     # Audio track: the chosen dub (exact language, then the same base
     # language), otherwise the original track rather than an automatic dub.

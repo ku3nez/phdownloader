@@ -7,6 +7,7 @@ import re
 import yt_dlp
 
 from media_urls import is_youtube_url
+import url_guard
 import youtube_egress
 
 try:
@@ -138,7 +139,10 @@ def _entry_url(entry, base_url):
     return url
 
 
-def inspect_url(url):
+def inspect_url(url, _depth=0):
+    if _depth > 3:
+        return {"kind": "unknown"}
+    url_guard.check_public_url(url)
     info = _extract(url, flat=True)
     if info.get("_type") in ("playlist", "multi_video") or info.get("entries") is not None:
         entries = []
@@ -161,6 +165,7 @@ def inspect_url(url):
         tracks = []
         if entries:
             try:
+                url_guard.check_public_url(entries[0]["url"])
                 tracks = audio_tracks(_extract(entries[0]["url"], flat=False))
             except Exception:
                 tracks = []
@@ -173,7 +178,8 @@ def inspect_url(url):
             "truncated": len(entries) >= MAX_ENTRIES,
         }
     if info.get("_type") == "url" and info.get("url") and info.get("url") != url:
-        return inspect_url(info["url"])
+        url_guard.check_public_url(info["url"])
+        return inspect_url(info["url"], _depth=_depth + 1)
     if not info.get("formats"):
         info = _extract(url, flat=False)
     return {

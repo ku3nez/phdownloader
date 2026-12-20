@@ -7,7 +7,7 @@ distributed transcription uses), so the page can draw one bar per episode.
 import os
 import time
 
-from cluster_config import TASKS_ROOT
+from cluster_config import RECONCILE_INTERVAL_SECONDS, TASKS_ROOT
 
 BATCH_MODE = "batch"
 ITEM_TERMINAL = {"completed", "failed", "cancelled"}
@@ -70,10 +70,12 @@ def refresh(store, task_id):
     return store.get_task(task_id)
 
 
-def reconcile(store, task_id):
+def reconcile(store, task_id, force=False):
     """Mark episodes whose RQ job died as failed (API side, like distributed)."""
     task = store.get_task(task_id)
     if not task or task.get("processing_mode") != BATCH_MODE or task.get("status") != "processing":
+        return task
+    if not force and not store.should_reconcile(task_id, RECONCILE_INTERVAL_SECONDS):
         return task
     for chunk in task.get("chunks") or []:
         if chunk.get("status") not in {"queued", "processing"} or not chunk.get("rq_job_id"):

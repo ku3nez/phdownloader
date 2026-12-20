@@ -1,0 +1,6 @@
+# Copy to /etc/phdownloader/cluster-ips (outside the git checkout) and list the
+# public IPv4 addresses of your phd cluster nodes, one per line.
+# Only these (plus localhost and Docker networks) may reach the internal ports:
+# Redis 6380, HTTP API 5008, GlusterFS 24007/24008/49152-60999.
+198.51.100.10
+203.0.113.20

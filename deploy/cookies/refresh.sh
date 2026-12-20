@@ -10,5 +10,7 @@ if docker ps --format '{{.Names}}' | grep -qx phd-cookies-login; then
 fi
 docker run --rm --name phd-cookies-refresh --shm-size=512m -v "$PROFILE":/profile -v "$OUT":/out phd-cookies refresh
 status=$?
+chgrp phdownloader "$OUT/youtube.txt" 2>/dev/null || true
+chmod 640 "$OUT/youtube.txt" 2>/dev/null || true
 cd /opt/phdownloader && venv/bin/python cookie_check.py "$OUT/youtube.txt" "$OUT/status.json"
 exit $status

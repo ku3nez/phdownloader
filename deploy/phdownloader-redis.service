@@ -13,7 +13,7 @@ UMask=007
 # REDIS_URL is used by ExecStop; the server itself reads /etc/redis/phdownloader.conf.
 EnvironmentFile=-/opt/phdownloader/.env
 ExecStart=/usr/bin/redis-server /etc/redis/phdownloader.conf --supervised systemd
-ExecStop=/bin/sh -c 'redis-cli -u "${REDIS_URL:-redis://127.0.0.1:6380}" shutdown'
+ExecStop=/bin/sh -c 'u="${REDIS_URL:-redis://127.0.0.1:6380}"; u="${u%%\?*}"; case "$u" in rediss://*) exec redis-cli --tls --cacert "${REDIS_TLS_CA:-/etc/phdownloader/redis-ca.crt}" -u "$u" shutdown ;; *) exec redis-cli -u "$u" shutdown ;; esac'
 Restart=always
 RestartSec=3
 

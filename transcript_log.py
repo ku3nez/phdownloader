@@ -14,7 +14,20 @@ TRANSCRIPTS_LOG_PATH = os.path.abspath(
 )
 HEADER = ("# finished_utc\tstatus\ttask_id\tnodes\taudio\tprocessing\tengine\tlanguage\tspeakers\t"
           "source\tresult\terror\tnote\n")
-NODE_ALIASES = {"v398700": "vdsina", "cloud-server-10537970": "onecom", "omega": "ovh"}
+def _load_node_aliases() -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for item in os.getenv("NODE_ALIASES", "").split(","):
+        item = item.strip()
+        if "=" not in item:
+            continue
+        host, alias = item.split("=", 1)
+        host, alias = host.strip(), alias.strip()
+        if host and alias:
+            aliases[host] = alias
+    return aliases
+
+
+NODE_ALIASES = _load_node_aliases()
 
 
 def _clean(value) -> str:

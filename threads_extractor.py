@@ -6,7 +6,9 @@ Instagram) including signed CDN links to the MP4 files, so no login is needed.
 
 import json
 import re
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
+
+import url_guard
 
 POST_CODE_RE = re.compile(r"/(?:@[^/]+/post|post|t)/([A-Za-z0-9_-]+)")
 JSON_SCRIPT_RE = re.compile(r'<script type="application/json"[^>]*>(.*?)</script>', re.S)
@@ -57,9 +59,32 @@ def resolve_threads_post(url, proxy=None, timeout=30):
     """Return {"video_urls": [...], "title": str, "code": str} for a public Threads post."""
     from curl_cffi import requests
 
+    url_guard.check_public_url(url)
     proxies = {"http": proxy, "https": proxy} if proxy else None
+    current_url = url
+    response = None
     try:
-        response = requests.get(url, impersonate="chrome", timeout=timeout, proxies=proxies, allow_redirects=True)
+        for _ in range(6):
+            response = requests.get(
+                current_url,
+                impersonate="chrome",
+                timeout=timeout,
+                proxies=proxies,
+                allow_redirects=False,
+            )
+            if response.status_code in (301, 302, 303, 307, 308):
+                location = response.headers.get("Location") or response.headers.get("location")
+                if not location:
+                    break
+                next_url = urljoin(current_url, location)
+                url_guard.check_public_url(next_url)
+                current_url = next_url
+                continue
+            break
+        else:
+            raise ThreadsError("Too many redirects while opening the Threads post")
+    except (ThreadsError, url_guard.BlockedURL):
+        raise
     except Exception as exc:
         raise ThreadsError(f"Could not open the Threads post: {exc}") from exc
     if response.status_code != 200:
@@ -86,7 +111,14 @@ def resolve_threads_post(url, proxy=None, timeout=30):
         raise ThreadsError("Threads did not return this post; it may be private, deleted or require login")
 
     items = post.get("carousel_media") or [post]
-    video_urls = [u for u in (_best_video_url(item) for item in items if isinstance(item, dict)) if u]
+    raw_video_urls = [u for u in (_best_video_url(item) for item in items if isinstance(item, dict)) if u]
+    video_urls = []
+    for candidate in raw_video_urls:
+        try:
+            url_guard.check_public_url(candidate)
+            video_urls.append(candidate)
+        except url_guard.BlockedURL:
+            continue
     if not video_urls:
         raise ThreadsError("This Threads post has no video")
     return {"video_urls": video_urls, "title": _title(post, code), "code": code}
