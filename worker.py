@@ -268,6 +268,10 @@ def enqueue_telegram_publication(task_id: str, file_path: str) -> None:
     log_event(task_id, f"Telegram publication queued rq_job_id={job.id} queue={job.origin}")
 
 
+class _TelegramUploadCancelled(Exception):
+    pass
+
+
 def publish_telegram_video(task_id: str, file_path: str) -> None:
     """Send a completed PornHub download on the dedicated Telegram worker."""
     task = store.get_task(task_id)
@@ -275,20 +279,75 @@ def publish_telegram_video(task_id: str, file_path: str) -> None:
     if not task:
         raise RuntimeError(f"Task not found: {task_id}")
     if task.get("status") == "cancelled" or store.is_cancelled(task_id):
-        store.update_task(task_id, telegram_status="cancelled")
+        store.update_task(task_id, telegram_status="cancelled", telegram_details={})
         log_event(task_id, "Telegram publication skipped because the task was cancelled")
         remove_active_marker(active_marker)
         return
-    store.update_task(task_id, telegram_status="processing", telegram_worker_node=NODE_NAME)
+    is_russian = bool(task.get("is_russian"))
+    store.update_task(
+        task_id,
+        telegram_status="processing",
+        telegram_progress=0,
+        telegram_details={},
+        telegram_worker_node=NODE_NAME,
+        current_status="Подготовка видео для Telegram..." if is_russian else "Preparing video for Telegram...",
+    )
     log_event(task_id, f"Telegram publication started worker_node={NODE_NAME} file={file_path}")
+    started_at = time.monotonic()
+    last_update = 0.0
+    last_pct = -1
+
+    def on_progress(sent_bytes: int, total_bytes: int) -> None:
+        nonlocal last_update, last_pct
+        if store.is_cancelled(task_id):
+            raise _TelegramUploadCancelled()
+        total = max(1, int(total_bytes or 0))
+        sent = max(0, min(int(sent_bytes or 0), total))
+        pct = round((sent / total) * 100.0, 1)
+        now = time.monotonic()
+        if sent < total and (now - last_update) < 0.8 and (int(pct) - last_pct) < 2:
+            return
+        last_update = now
+        last_pct = int(pct)
+        elapsed = max(0.1, now - started_at)
+        sent_mb = sent / (1024 * 1024)
+        total_mb = total / (1024 * 1024)
+        speed_mb = sent_mb / elapsed
+        status_text = (
+            f"Отправка в Telegram: {int(round(pct))}% ({sent_mb:.1f} / {total_mb:.1f} МБ · {speed_mb:.1f} МБ/с)"
+            if is_russian
+            else f"Sending to Telegram: {int(round(pct))}% ({sent_mb:.1f} / {total_mb:.1f} MB · {speed_mb:.1f} MB/s)"
+        )
+        store.update_task(
+            task_id,
+            telegram_progress=pct,
+            telegram_details={
+                "speed": f"{speed_mb:.1f} MB/s",
+                "downloaded": f"{sent_mb:.1f} MB",
+                "total": f"{total_mb:.1f} MB",
+            },
+            current_status=status_text,
+        )
+
     try:
         from telegram_sender import publish_video
 
-        message_id = publish_video(file_path)
-        store.update_task(task_id, telegram_status="completed", telegram_message_id=message_id, telegram_error=None)
+        message_id = publish_video(file_path, progress_callback=on_progress)
+        store.update_task(
+            task_id,
+            telegram_status="completed",
+            telegram_progress=100,
+            telegram_details={},
+            telegram_message_id=message_id,
+            telegram_error=None,
+            current_status="Видео отправлено в Telegram" if is_russian else "Video sent to Telegram",
+        )
         log_event(task_id, f"Telegram publication completed message_id={message_id}")
+    except _TelegramUploadCancelled:
+        store.update_task(task_id, telegram_status="cancelled", telegram_details={})
+        log_event(task_id, "Telegram publication cancelled during upload")
     except Exception as exc:
-        store.update_task(task_id, telegram_status="failed", telegram_error=str(exc))
+        store.update_task(task_id, telegram_status="failed", telegram_error=str(exc), telegram_details={})
         log_event(task_id, f"Telegram publication failed: {exc}")
         log_event(task_id, traceback.format_exc())
     finally:

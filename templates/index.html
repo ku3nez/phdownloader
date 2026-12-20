@@ -1895,7 +1895,9 @@
         function statusLabel(entry) {
             const s = entry.status || 'queued';
             if (s === 'completed' && entry.publish_to_telegram && !['completed', 'failed', 'cancelled'].includes(entry.telegram_status)) {
-                return isRussian ? 'В Telegram…' : 'Sending…';
+                return Number(entry.telegram_progress) > 0
+                    ? (isRussian ? 'В Telegram' : 'Telegram')
+                    : (isRussian ? 'В Telegram…' : 'Sending…');
             }
             if (s === 'completed' && entry.telegram_status === 'failed') {
                 return isRussian ? 'Ошибка TG' : 'TG failed';
@@ -1950,12 +1952,23 @@
             if (container) container.classList.add('has-tasks');
             list.innerHTML = taskHistory.map(entry => {
                 const isSelected = entry.id === selectedTaskId;
-                const progress = entry.status === 'completed'
-                    ? 100
-                    : Math.min(100, Math.max(0, Number(entry.progress) || 0));
-                const stateClass = entry.status || 'queued';
-                const pctText = (entry.status === 'processing' || entry.status === 'completed')
-                    ? ` ${Math.round(progress)}%` : '';
+                const tgActive = entry.status === 'completed'
+                    && entry.publish_to_telegram
+                    && !['completed', 'failed', 'cancelled'].includes(entry.telegram_status);
+                const tgFailed = entry.status === 'completed' && entry.telegram_status === 'failed';
+                const tgProgress = Math.min(100, Math.max(0, Number(entry.telegram_progress) || 0));
+                const progress = tgActive
+                    ? tgProgress
+                    : (entry.status === 'completed'
+                        ? 100
+                        : Math.min(100, Math.max(0, Number(entry.progress) || 0)));
+                const stateClass = tgActive ? 'processing' : (tgFailed ? 'failed' : (entry.status || 'queued'));
+                const pctText = tgActive
+                    ? (tgProgress > 0 ? ` ${Math.round(tgProgress)}%` : '')
+                    : (tgFailed
+                        ? ''
+                        : ((entry.status === 'processing' || entry.status === 'completed')
+                            ? ` ${Math.round(progress)}%` : ''));
                 const safeId = encodeURIComponent(entry.id);
                 const actions = [];
                 if (entry.status === 'completed' && !entry.server_only) {
@@ -2125,6 +2138,7 @@
                     entry.processing_mode = data.processing_mode || entry.processing_mode;
                     entry.publish_to_telegram = Boolean(data.publish_to_telegram);
                     entry.telegram_status = data.telegram_status || entry.telegram_status;
+                    entry.telegram_progress = Number(data.telegram_progress) || 0;
                     entry.speaker_names_status = data.speaker_names_status || null;
                     entry.has_speakers = Array.isArray(data.speakers) && data.speakers.length > 0;
                     const serverTitle = data.title || data.playlist_title || data.source_name || '';
@@ -2231,10 +2245,23 @@
             } else if (data.status === 'completed') {
                 detailsRow.style.display = 'none';
                 if (data.publish_to_telegram && !['completed', 'failed', 'cancelled'].includes(data.telegram_status)) {
+                    const tgPct = Math.min(100, Math.max(0, Number(data.telegram_progress) || 0));
                     progressBar.style.backgroundColor = '#ff9900';
-                    progressBar.style.width = '100%';
+                    progressBar.style.width = tgPct + '%';
                     cancelBtn.style.display = 'inline-block';
-                    setMessage(isRussian ? 'Отправка в Telegram...' : 'Sending to Telegram...');
+                    if (data.telegram_details && data.telegram_details.total) {
+                        speedLabel.textContent = data.telegram_details.speed || '';
+                        sizeLabel.textContent = `${data.telegram_details.downloaded} / ${data.telegram_details.total}`;
+                        detailsRow.style.display = 'flex';
+                        setMessage(isRussian
+                            ? `Отправка в Telegram: ${Math.round(tgPct)}%`
+                            : `Sending to Telegram: ${Math.round(tgPct)}%`);
+                    } else {
+                        detailsRow.style.display = 'none';
+                        setMessage(data.telegram_status === 'queued'
+                            ? (isRussian ? 'В очереди на отправку в Telegram...' : 'Queued for Telegram...')
+                            : (isRussian ? 'Отправка в Telegram...' : 'Sending to Telegram...'));
+                    }
                     return;
                 }
                 cancelBtn.style.display = 'none';

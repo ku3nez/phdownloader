@@ -73,6 +73,22 @@ class PublicViewTests(unittest.TestCase):
         self.assertEqual(view["title"], "СВОЯК | Коваль | Дора")
         self.assertEqual(view["source_name"], "interview.mp3")
 
+    def test_exposes_telegram_progress_and_details(self):
+        task_id = "11111111-2222-3333-4444-555555555555"
+        task = {
+            "status": "completed",
+            "publish_to_telegram": True,
+            "telegram_status": "processing",
+            "telegram_progress": 42.5,
+            "telegram_details": {"speed": "8.4 MB/s", "downloaded": "85.0 MB", "total": "200.0 MB"},
+            "logs": [],
+        }
+        view = public_view.public_task(task, task_id)
+        self.assertEqual(view["telegram_progress"], 42.5)
+        self.assertEqual(view["telegram_details"]["speed"], "8.4 MB/s")
+        self.assertEqual(view["telegram_details"]["downloaded"], "85.0 MB")
+        self.assertEqual(view["telegram_details"]["total"], "200.0 MB")
+
 
 if __name__ == "__main__":
     unittest.main()

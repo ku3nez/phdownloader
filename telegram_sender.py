@@ -5,6 +5,7 @@ the node consuming the dedicated Telegram RQ queue needs these settings.
 """
 
 import asyncio
+from collections.abc import Callable
 import json
 import math
 import os
@@ -225,7 +226,7 @@ def build_video_thumbnail(file_path: str, seek_seconds: float) -> str | None:
     return None
 
 
-async def _publish_video_async(file_path: str) -> int:
+async def _publish_video_async(file_path: str, progress_callback: Callable[[int, int], None] | None = None) -> int:
     from telethon import TelegramClient
     from telethon.tl.types import DocumentAttributeVideo
 
@@ -259,6 +260,7 @@ async def _publish_video_async(file_path: str) -> int:
             ],
             supports_streaming=True,
             force_document=False,
+            progress_callback=progress_callback,
         )
         return int(message.id)
     finally:
@@ -298,5 +300,5 @@ def send_message(text: str, chat_id: int | str | None = None) -> int:
     return asyncio.run(_send_text_async(text, chat_id))
 
 
-def publish_video(file_path: str) -> int:
-    return asyncio.run(_publish_video_async(file_path))
+def publish_video(file_path: str, progress_callback: Callable[[int, int], None] | None = None) -> int:
+    return asyncio.run(_publish_video_async(file_path, progress_callback=progress_callback))

@@ -11,7 +11,8 @@ import re
 
 TASK_FIELDS = {
     "status", "progress", "details", "current_status", "error", "download_type", "eta_minutes",
-    "publish_to_telegram", "telegram_status", "telegram_error", "speakers", "speaker_suggestions",
+    "publish_to_telegram", "telegram_status", "telegram_error", "telegram_progress", "telegram_details",
+    "speakers", "speaker_suggestions",
     "speaker_names", "speaker_names_status", "server_only", "processing_mode", "playlist_title",
     "title", "source_name", "chunk_summary", "total_duration", "worker_node",
 }
