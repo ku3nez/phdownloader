@@ -53,7 +53,7 @@
             min-height: 100vh;
             min-height: 100dvh;
             display: flex;
-            padding: 24px 16px;
+            padding: 14px 14px;
             -webkit-font-smoothing: antialiased;
         }
 
@@ -66,7 +66,7 @@
             background-color: var(--surface);
             border: 1px solid var(--line);
             border-radius: 22px;
-            padding: 28px 26px 24px;
+            padding: 18px 22px 18px;
             box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
             transition: max-width 0.2s ease;
         }
@@ -103,8 +103,8 @@
         }
 
         h1 {
-            margin: 0 0 18px;
-            font-size: 2rem;
+            margin: 0 0 12px;
+            font-size: 1.65rem;
             font-weight: 800;
             letter-spacing: -0.03em;
             line-height: 1.1;
@@ -123,21 +123,21 @@
 
         .yt-icon {
             background-color: var(--red);
-            width: 50px;
-            height: 35px;
-            border-radius: 10px;
+            width: 40px;
+            height: 28px;
+            border-radius: 8px;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            margin-right: 10px;
+            margin-right: 8px;
         }
 
         .yt-icon::after {
             content: '';
-            border-top: 7px solid transparent;
-            border-bottom: 7px solid transparent;
-            border-left: 12px solid #fff;
-            margin-left: 3px;
+            border-top: 5.5px solid transparent;
+            border-bottom: 5.5px solid transparent;
+            border-left: 10px solid #fff;
+            margin-left: 2px;
         }
 
         .ph-accent {
@@ -151,15 +151,15 @@
         /* ---- inputs ---- */
         input[type="text"] {
             width: 100%;
-            height: 46px;
+            height: 42px;
             padding: 0 14px;
-            margin-bottom: 12px;
+            margin-bottom: 9px;
             border: 1px solid var(--line);
             border-radius: var(--radius);
             background-color: var(--bg);
             color: var(--text);
             font: inherit;
-            font-size: 15px;
+            font-size: 14.5px;
             outline: none;
             transition: border-color 0.15s, box-shadow 0.15s;
         }
@@ -177,16 +177,16 @@
             appearance: none;
             -webkit-appearance: none;
             font: inherit;
-            font-size: 14px;
+            font-size: 13.5px;
             color: var(--text);
             background-color: var(--raised);
             background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%239b9b9b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
             background-repeat: no-repeat;
-            background-position: right 12px center;
+            background-position: right 10px center;
             border: 1px solid var(--line);
             border-radius: 9px;
-            height: 38px;
-            padding: 0 34px 0 12px;
+            height: 34px;
+            padding: 0 30px 0 10px;
             min-width: 0;
             max-width: 100%;
             cursor: pointer;
@@ -212,7 +212,7 @@
         /* ---- settings rows: label left, control right ---- */
         .settings {
             text-align: left;
-            margin-bottom: 14px;
+            margin-bottom: 10px;
         }
 
         .field {
@@ -220,8 +220,35 @@
             align-items: center;
             justify-content: space-between;
             gap: 16px;
-            min-height: 38px;
+            min-height: 34px;
             margin-bottom: 4px;
+        }
+
+        .ai-select-row {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+
+        .ai-select-col {
+            flex: 1;
+            min-width: 0;
+        }
+
+        .field-col {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 4px;
+            min-height: 0;
+            margin-bottom: 0;
+        }
+
+        .field-col > label {
+            font-size: 12.5px;
+        }
+
+        .field-col select {
+            width: 100%;
         }
 
         .field > label,
@@ -232,19 +259,19 @@
         }
 
         .hint {
-            font-size: 12.5px;
-            line-height: 1.45;
+            font-size: 11.5px;
+            line-height: 1.35;
             color: var(--muted);
-            margin: 0 0 12px;
+            margin: 0 0 8px;
             text-align: left;
         }
 
         .check {
             display: flex;
             align-items: center;
-            gap: 10px;
-            min-height: 38px;
-            font-size: 14px;
+            gap: 8px;
+            min-height: 30px;
+            font-size: 13.5px;
             color: var(--text);
             cursor: pointer;
             text-align: left;
@@ -256,21 +283,21 @@
 
         /* ---- format tiles (radio inputs stay in the DOM for the script) ---- */
         .format-block {
-            margin: 4px 0 12px;
+            margin: 2px 0 9px;
         }
 
         .format-block > label {
             display: block;
-            font-size: 14px;
+            font-size: 13px;
             color: var(--muted);
-            margin-bottom: 10px;
+            margin-bottom: 6px;
             text-align: left;
         }
 
         .format-grid {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 8px;
+            gap: 6px;
         }
 
         .format-grid label {
@@ -278,9 +305,9 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            min-height: 40px;
-            padding: 6px 10px;
-            font-size: 14px;
+            min-height: 34px;
+            padding: 4px 8px;
+            font-size: 13px;
             font-weight: 500;
             color: var(--muted);
             background-color: var(--bg);
@@ -320,9 +347,9 @@
 
         #downloadBtn {
             width: 100%;
-            min-height: 46px;
-            padding: 10px 18px;
-            font-size: 16px;
+            min-height: 42px;
+            padding: 8px 16px;
+            font-size: 15px;
             font-weight: 600;
             color: #000;
             background-color: var(--orange);
@@ -348,7 +375,7 @@
 
         #input-tabs {
             padding: 4px;
-            margin-bottom: 12px;
+            margin-bottom: 9px;
             background-color: var(--bg);
             border: 1px solid var(--line);
             border-radius: var(--radius);
@@ -356,9 +383,9 @@
 
         .tab-btn {
             flex: 1;
-            min-height: 36px;
-            padding: 6px 14px;
-            font-size: 14px;
+            min-height: 32px;
+            padding: 4px 12px;
+            font-size: 13.5px;
             font-weight: 500;
             color: var(--muted);
             background: none;
@@ -404,15 +431,15 @@
         .file-upload-drag-area {
             border: 1.5px dashed #4a4a4a;
             border-radius: var(--radius);
-            padding: 24px 16px;
+            padding: 12px 14px;
             background-color: var(--bg);
             cursor: pointer;
             transition: border-color 0.15s, background-color 0.15s;
             display: flex;
             flex-direction: column;
             align-items: center;
-            gap: 6px;
-            margin-bottom: 16px;
+            gap: 4px;
+            margin-bottom: 10px;
         }
 
         .file-upload-drag-area:hover,
@@ -422,19 +449,20 @@
         }
 
         .upload-icon {
-            font-size: 28px;
+            font-size: 20px;
             line-height: 1;
         }
 
         .file-upload-drag-area p {
             margin: 0;
-            font-size: 14px;
+            font-size: 13px;
+            line-height: 1.3;
             color: #ddd;
             overflow-wrap: anywhere;
         }
 
         .file-info-label {
-            font-size: 12.5px;
+            font-size: 11.5px;
             color: var(--muted);
         }
 
@@ -961,8 +989,8 @@
 
         #upload-box {
             display: none;
-            margin-top: 12px;
-            padding: 10px 12px;
+            margin-top: 8px;
+            padding: 8px 10px;
             border: 1px solid var(--line);
             border-radius: 12px;
             background: var(--bg);
@@ -1121,22 +1149,26 @@
                     Higher bitrate = better sound, larger file.
                 </div>
                 <div id="ai-options" style="display: none;">
-                    <div class="field">
-                        <label for="languageSelect">Language:</label>
-                        <select id="languageSelect" onchange="updateAsrOptions()">
-                            <option value="auto" selected>Auto-detect</option>
-                            <option value="ru">Русский</option>
-                            <option value="be">Беларуская</option>
-                            <option value="en">English</option>
-                        </select>
-                    </div>
-                    <div id="whisperModelRow">
-                        <div class="field">
-                            <label for="modelSelect">Whisper Model:</label>
-                            <select id="modelSelect">
-                                <option value="small">Small (Faster)</option>
-                                <option value="turbo" selected>Turbo (Quality)</option>
-                            </select>
+                    <div class="ai-select-row">
+                        <div class="ai-select-col">
+                            <div class="field field-col">
+                                <label for="languageSelect">Language:</label>
+                                <select id="languageSelect" onchange="updateAsrOptions()">
+                                    <option value="auto" selected>Auto-detect</option>
+                                    <option value="ru">Русский</option>
+                                    <option value="be">Беларуская</option>
+                                    <option value="en">English</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div id="whisperModelRow" class="ai-select-col">
+                            <div class="field field-col">
+                                <label for="modelSelect">Whisper Model:</label>
+                                <select id="modelSelect">
+                                    <option value="small">Small (Faster)</option>
+                                    <option value="turbo" selected>Turbo (Quality)</option>
+                                </select>
+                            </div>
                         </div>
                     </div>
                     <div id="asrHint" class="hint"></div>
@@ -1173,7 +1205,7 @@
                 </div>
             </div>
             <button id="downloadBtn" onclick="startDownload()">Download Video</button>
-            <p id="queueHint" class="hint" style="margin: 10px 0 0; text-align: center;"></p>
+            <p id="queueHint" class="hint" style="margin: 6px 0 0; text-align: center;"></p>
             <div id="upload-box" aria-live="polite">
                 <div class="up-head">
                     <span id="uploadName"></span>
