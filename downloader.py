@@ -623,6 +623,17 @@ def _move_staged_download(staging_dir, output_path, progress_callback=None, chec
         })
 
 
+def _is_geo_restricted(exc):
+    """True when the extractor reports the video is blocked in this exit's country."""
+    text = str(exc).lower()
+    return any(marker in text for marker in (
+        "geo restriction",
+        "not available from your location",
+        "not available in your country",
+        "geo-blocked",
+    ))
+
+
 def _format_speed(bytes_per_second):
     """Render a byte rate like yt-dlp does (``2.51MiB/s``); None means unknown."""
     if bytes_per_second is None or bytes_per_second < 0:
@@ -1005,30 +1016,47 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
     staging_dir = _download_staging_dir()
     ydl_opts['outtmpl'] = os.path.join(staging_dir, os.path.basename(ydl_opts['outtmpl']))
 
+    geo_fallback_egresses = []
     if is_youtube:
         egress_candidates = youtube_egress.load(blocked=egress_blocked)
     else:
         egress_candidates = [youtube_egress.Egress("direct", proxy)]
+        try:
+            geo_fallback_egresses = [
+                item for item in youtube_egress.parse(os.getenv("YT_DLP_YOUTUBE_PROXIES", ""))
+                if item.proxy != proxy
+            ]
+        except ValueError:
+            geo_fallback_egresses = []
 
     info = None
     ydl_instance = None
     failures = {}
     last_error = ""
-    for index, egress in enumerate(egress_candidates):
+    geo_fallback_added = False
+    index = 0
+    while index < len(egress_candidates):
+        egress = egress_candidates[index]
         is_last = index == len(egress_candidates) - 1
         ydl_opts['proxy'] = egress.proxy
         if egress.proxy and not youtube_egress.probe(egress.proxy):
             failures[egress.name] = "tunnel-down"
             last_error = f"{egress.label}: SOCKS tunnel is not listening"
-            msg = f"YouTube egress {egress.label}: tunnel is down; trying the next egress"
+            msg = f"YouTube egress {egress.label}: tunnel is down; trying the next egress" if is_youtube else f"Egress {egress.label}: tunnel is down; trying the next egress"
             print(msg)
             if progress_callback:
                 progress_callback({'type': 'status', 'msg': msg})
-            if egress_event:
+            if egress_event and is_youtube:
                 egress_event(egress.name, "down", "tunnel-down")
+            index += 1
             continue
         if is_youtube and len(egress_candidates) > 1:
             msg = f"YouTube egress: {egress.label}"
+            print(msg)
+            if progress_callback:
+                progress_callback({'type': 'status', 'msg': msg})
+        elif not is_youtube and geo_fallback_added:
+            msg = f"Geo-restriction fallback egress: {egress.label}"
             print(msg)
             if progress_callback:
                 progress_callback({'type': 'status', 'msg': msg})
@@ -1066,6 +1094,22 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
                         egress_event(egress.name, "blocked" if youtube_egress.is_policy(reason) else "down", reason)
                     info = None
                     break
+                if not is_youtube and _is_geo_restricted(e):
+                    if not geo_fallback_added and geo_fallback_egresses:
+                        geo_fallback_added = True
+                        egress_candidates.extend(geo_fallback_egresses)
+                        # aria2c cannot use SOCKS5 peer tunnels.
+                        ydl_opts['external_downloader'] = None
+                        ydl_opts['external_downloader_args'] = None
+                    if index < len(egress_candidates) - 1:
+                        failures[egress.name] = "geo-restricted"
+                        last_error = error_str
+                        msg = f"Geo-restricted on {egress.label}; trying another server egress..."
+                        print(msg)
+                        if progress_callback:
+                            progress_callback({'type': 'status', 'msg': msg})
+                        info = None
+                        break
                 if attempt == 0 and ydl_opts.get('impersonate') and ('Impersonate target' in error_str or 'curl_cffi' in error_str):
                     print("WARNING: Impersonation is not available on this system. Retrying without impersonation...")
                     if progress_callback:
@@ -1146,6 +1190,7 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
             break
         if fatal:
             break
+        index += 1
 
     if info is None:
         import shutil

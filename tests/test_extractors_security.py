@@ -66,5 +66,16 @@ class MediaInspectSecurityTests(unittest.TestCase):
                     media_inspect.inspect_url("https://example.com/redirect")
 
 
+class GeoRestrictionTests(unittest.TestCase):
+    def test_detects_geo_restricted_errors(self):
+        try:
+            import downloader
+        except ImportError:
+            self.skipTest("yt_dlp/dotenv not installed")
+        self.assertTrue(downloader._is_geo_restricted(RuntimeError("This video is not available from your location due to geo restriction")))
+        self.assertTrue(downloader._is_geo_restricted(RuntimeError("Video is not available in your country")))
+        self.assertFalse(downloader._is_geo_restricted(RuntimeError("Video unavailable")))
+
+
 if __name__ == "__main__":
     unittest.main()

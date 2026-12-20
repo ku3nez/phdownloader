@@ -2001,20 +2001,28 @@
                 if (oldPanel) oldPanel.remove();
             }
 
+            const logContainer = document.getElementById('log-container');
             if (data.logs && data.logs.length > 0) {
-                const logContainer = document.getElementById('log-container');
                 logContainer.innerHTML = data.logs.map(log => `<div>${escapeHtml(log)}</div>`).join("");
                 logContainer.scrollTop = logContainer.scrollHeight;
+            } else {
+                logContainer.innerHTML = '';
             }
 
             renderChunks(data);
 
+            const statusEl = document.getElementById('currentStatus');
             if (data.current_status) {
                 const distributed = data.status === 'processing' && Array.isArray(data.chunks) && data.chunks.length > 0
                     && data.processing_mode !== 'batch';
-                document.getElementById('currentStatus').textContent = distributed
+                statusEl.textContent = distributed
                     ? (isRussian ? 'Распознавание по частям на нескольких серверах' : 'Transcribing in parts on several servers')
                     : data.current_status;
+            } else {
+                const fallbackStatus = isRussian
+                    ? { queued: 'В очереди', processing: 'В работе...', completed: 'Завершено', failed: 'Ошибка', cancelled: 'Отменено' }
+                    : { queued: 'Queued', processing: 'Processing...', completed: 'Complete', failed: 'Failed', cancelled: 'Cancelled' };
+                statusEl.textContent = fallbackStatus[data.status] || '';
             }
 
             if (data.status === 'queued' || data.status === 'processing') {

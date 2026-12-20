@@ -44,6 +44,23 @@ class PublicViewTests(unittest.TestCase):
         self.assertNotIn("queue=", line)
         self.assertIn("video.mp4", line)
 
+    def test_preserves_multiline_geo_error_and_drops_proxy_hint(self):
+        task_id = "11111111-2222-3333-4444-555555555555"
+        task = {
+            "status": "failed",
+            "is_russian": False,
+            "current_status": "Check server console for full traceback.",
+            "error": (
+                "ERROR: [PornHub] ph63aabf963150e: This video is not available from your location due to geo restriction\n"
+                "You might want to use a VPN or a proxy server (with --proxy) to workaround."
+            ),
+            "logs": [],
+        }
+        view = public_view.public_task(task, task_id)
+        self.assertIsNone(view["current_status"])
+        self.assertIn("geo restriction", view["error"])
+        self.assertNotIn("--proxy", view["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

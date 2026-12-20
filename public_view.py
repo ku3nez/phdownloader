@@ -37,6 +37,7 @@ NODE_ALIASES = _load_node_aliases()
 TASK_PREFIX = re.compile(r"^\[[0-9a-f]{8}-[0-9a-f-]{27}\]\s*")
 DROP = re.compile(
     r"^(Task created on API node|Enqueued rq_job_id|enqueued chunk-|Traceback|File \"|Check server console|"
+    r"You might want to use a VPN or a proxy server|"
     r"split_audio|deleted source file|task switched to distributed|remote transcript switched|"
     r"\[cleanup\]|heartbeat|.*Writing temporary cookies file|.*cookie file is unavailable|"
     r"Saving uploaded file|Uploaded file saved|GET /|POST /|single_transcription|distributed_transcription|"
@@ -90,7 +91,11 @@ def public_task(task, task_id):
         if view.get(key):
             lines = [clean_text(line, russian) for line in str(view[key]).splitlines()]
             lines = [line for line in lines if line]
-            view[key] = lines[-1] if lines else None
+            if key == "current_status":
+                view[key] = lines[-1] if lines else None
+            else:
+                unique_lines = list(dict.fromkeys(lines))
+                view[key] = "\n".join(unique_lines) if unique_lines else None
     logs, previous = [], None
     for line in task.get("logs") or []:
         line = clean_text(line, russian)
