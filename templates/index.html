@@ -2247,6 +2247,14 @@
 
         let activeUploadController = null;
         let activeUploadId = null;
+        const activeUploadXhrs = new Set();
+
+        function abortAllUploadXhrs() {
+            for (const xhr of Array.from(activeUploadXhrs)) {
+                try { xhr.abort(); } catch (_) {}
+            }
+            activeUploadXhrs.clear();
+        }
 
         function setUploadBox(nameText, percent, statsText) {
             const box = document.getElementById('upload-box');
@@ -2276,6 +2284,7 @@
                 activeUploadController.abort();
                 activeUploadController = null;
             }
+            abortAllUploadXhrs();
             activeUploadId = null;
             hideUploadBox();
             if (uploadId) {
@@ -2284,6 +2293,55 @@
             const btn = document.getElementById('downloadBtn');
             if (btn) btn.disabled = false;
             updateButtonText();
+        }
+
+        function uploadChunkXhr(uploadId, slice, offset, signal, onProgress) {
+            return new Promise((resolve, reject) => {
+                if (signal && signal.aborted) {
+                    const abortErr = new DOMException('Aborted', 'AbortError');
+                    reject(abortErr);
+                    return;
+                }
+                const xhr = new XMLHttpRequest();
+                activeUploadXhrs.add(xhr);
+                xhr.open('POST', `/upload/chunk/${encodeURIComponent(uploadId)}?offset=${offset}`, true);
+                xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+                xhr.timeout = 180000;
+
+                const cleanup = () => {
+                    activeUploadXhrs.delete(xhr);
+                    if (signal) signal.removeEventListener('abort', onAbort);
+                };
+                const onAbort = () => {
+                    try { xhr.abort(); } catch (_) {}
+                };
+                if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+                xhr.upload.onprogress = function(e) {
+                    if (onProgress && e.lengthComputable) {
+                        onProgress(e.loaded);
+                    }
+                };
+                xhr.onload = function() {
+                    cleanup();
+                    let body = {};
+                    try { body = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+                    resolve({ status: xhr.status, body });
+                };
+                xhr.onerror = function() {
+                    cleanup();
+                    reject(new Error('Network error during chunk upload'));
+                };
+                xhr.ontimeout = function() {
+                    cleanup();
+                    reject(new Error('Chunk upload timed out'));
+                };
+                xhr.onabort = function() {
+                    cleanup();
+                    reject(new DOMException('Aborted', 'AbortError'));
+                };
+                xhr.send(slice);
+            });
         }
 
         async function uploadFileChunked(file, params, fileIndex, totalFiles) {
@@ -2310,58 +2368,113 @@
             }
             const uploadId = initData.upload_id;
             const chunkSize = Number(initData.chunk_size) || (4 * 1024 * 1024);
+            const concurrency = Math.max(1, Math.min(6, Number(initData.concurrency) || 5));
             activeUploadId = uploadId;
 
-            let offset = 0;
-            const startedAt = performance.now();
-            while (offset < file.size) {
-                const slice = file.slice(offset, offset + chunkSize);
-                let sent = false;
-                let lastErr = null;
-                for (let attempt = 0; attempt < 3; attempt += 1) {
-                    try {
-                        const res = await fetch(`/upload/chunk/${encodeURIComponent(uploadId)}?offset=${offset}`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/octet-stream' },
-                            body: slice,
-                            signal: controller.signal,
-                        });
-                        if (res.status === 409) {
-                            const conflict = await res.json().catch(() => ({}));
-                            if (typeof conflict.received === 'number') {
-                                offset = conflict.received;
-                                sent = true;
-                                break;
-                            }
-                        }
-                        if ([408, 502, 503, 504].includes(res.status) && attempt < 2) {
-                            await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
-                            continue;
-                        }
-                        const body = await res.json().catch(() => ({}));
-                        if (!res.ok) {
-                            throw new Error(body.error || `Chunk upload failed (${res.status})`);
-                        }
-                        offset = typeof body.received === 'number' ? body.received : Math.min(file.size, offset + slice.size);
-                        sent = true;
-                        break;
-                    } catch (err) {
-                        if (err && err.name === 'AbortError') throw err;
-                        lastErr = err;
-                        if (attempt < 2) {
-                            await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
-                            continue;
-                        }
-                    }
-                }
-                if (!sent) throw lastErr || new Error('Chunk upload failed');
-                const pct = (offset / file.size) * 100;
-                const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
-                const mbps = (offset / (1024 * 1024)) / elapsedSec;
-                setUploadBox(label, pct, `${Math.round(pct)}% · ${mbps.toFixed(1)} MB/s`);
+            const chunks = [];
+            for (let off = 0, idx = 0; off < file.size; off += chunkSize, idx += 1) {
+                chunks.push({ index: idx, offset: off, end: Math.min(file.size, off + chunkSize) });
             }
 
-            setUploadBox(label, 100, isRussian ? 'Запуск...' : 'Starting...');
+            let nextIdx = 0;
+            let completedBytes = 0;
+            let fatalError = null;
+            let lastUiUpdate = 0;
+            const inFlightLoaded = new Map();
+            const startedAt = performance.now();
+
+            const renderProgress = (force = false) => {
+                const now = performance.now();
+                if (!force && now - lastUiUpdate < 100) return;
+                lastUiUpdate = now;
+                let inflight = 0;
+                for (const v of inFlightLoaded.values()) inflight += v;
+                const sent = Math.min(file.size, completedBytes + inflight);
+                const pct = file.size > 0 ? (sent / file.size) * 100 : 100;
+                const elapsedSec = Math.max(0.1, (now - startedAt) / 1000);
+                const mbps = (sent / (1024 * 1024)) / elapsedSec;
+                setUploadBox(label, pct, `${Math.round(pct)}% · ${mbps.toFixed(1)} MB/s`);
+            };
+
+            const workerLoop = async () => {
+                while (!fatalError) {
+                    const i = nextIdx;
+                    if (i >= chunks.length) return;
+                    nextIdx += 1;
+                    const chunk = chunks[i];
+                    const slice = file.slice(chunk.offset, chunk.end);
+                    let sent = false;
+                    let lastErr = null;
+                    for (let attempt = 0; attempt < 3; attempt += 1) {
+                        if (fatalError || controller.signal.aborted) {
+                            throw fatalError || new DOMException('Aborted', 'AbortError');
+                        }
+                        try {
+                            const { status, body } = await uploadChunkXhr(
+                                uploadId,
+                                slice,
+                                chunk.offset,
+                                controller.signal,
+                                (loaded) => {
+                                    inFlightLoaded.set(chunk.index, Math.min(slice.size, loaded));
+                                    renderProgress(false);
+                                }
+                            );
+                            if ([408, 502, 503, 504].includes(status) && attempt < 2) {
+                                inFlightLoaded.delete(chunk.index);
+                                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                                continue;
+                            }
+                            if (status < 200 || status >= 300) {
+                                throw new Error(body.error || `Chunk upload failed (${status})`);
+                            }
+                            sent = true;
+                            break;
+                        } catch (err) {
+                            inFlightLoaded.delete(chunk.index);
+                            if (err && err.name === 'AbortError') throw err;
+                            lastErr = err;
+                            if (attempt < 2) {
+                                await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                                continue;
+                            }
+                        }
+                    }
+                    if (!sent) {
+                        throw lastErr || new Error('Chunk upload failed');
+                    }
+                    inFlightLoaded.delete(chunk.index);
+                    completedBytes += slice.size;
+                    renderProgress(true);
+                }
+            };
+
+            try {
+                const workerCount = Math.min(concurrency, chunks.length);
+                const workers = [];
+                for (let w = 0; w < workerCount; w += 1) {
+                    workers.push(
+                        workerLoop().catch((err) => {
+                            if (!fatalError) {
+                                fatalError = err;
+                                abortAllUploadXhrs();
+                            }
+                            throw err;
+                        })
+                    );
+                }
+                await Promise.all(workers);
+            } catch (err) {
+                if (activeUploadId === uploadId) {
+                    fetch(`/upload/abort/${encodeURIComponent(uploadId)}`, { method: 'POST' }).catch(() => {});
+                }
+                activeUploadId = null;
+                activeUploadController = null;
+                abortAllUploadXhrs();
+                throw err;
+            }
+
+            setUploadBox(label, 100, isRussian ? 'Сохранение в хранилище...' : 'Saving to storage...');
             const doneRes = await fetch(`/upload/complete/${encodeURIComponent(uploadId)}`, {
                 method: 'POST',
                 signal: controller.signal,
@@ -2372,6 +2485,7 @@
             }
             activeUploadId = null;
             activeUploadController = null;
+            abortAllUploadXhrs();
             return doneData;
         }
 

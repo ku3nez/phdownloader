@@ -60,7 +60,9 @@ app = Flask(__name__)
 # Uploads larger than this are refused before they reach the disk.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", 1024 ** 3))
 UPLOAD_CHUNK_BYTES = max(256 * 1024, int(os.getenv("UPLOAD_CHUNK_BYTES", 4 * 1024 * 1024)))
+UPLOAD_CONCURRENCY = max(1, min(6, int(os.getenv("UPLOAD_CONCURRENCY", 5))))
 UPLOAD_SESSION_TTL_SECONDS = 3600
+_win_write_lock = threading.Lock()
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 app.secret_key = os.getenv("FLASK_SECRET_KEY") or os.urandom(32)
 store = TaskStore()
@@ -314,6 +316,23 @@ def run_cleanup_pass() -> None:
         except Exception as exc:
             log_event("cleanup", f"error while deleting {item_path}: {exc}")
 
+    staging_root = _upload_staging_root()
+    if os.path.isdir(staging_root):
+        for item in os.listdir(staging_root):
+            item_path = os.path.join(staging_root, item)
+            try:
+                if store.redis.exists(_upload_key(item)):
+                    continue
+                if now - os.path.getmtime(item_path) <= UPLOAD_SESSION_TTL_SECONDS:
+                    continue
+                if os.path.isdir(item_path):
+                    shutil.rmtree(item_path, ignore_errors=True)
+                elif os.path.isfile(item_path):
+                    os.remove(item_path)
+                log_event("cleanup", f"deleted stale upload staging upload_id={item}")
+            except Exception as exc:
+                log_event("cleanup", f"error while deleting staging {item_path}: {exc}")
+
 
 def cleanup_downloads() -> None:
     while True:
@@ -506,6 +525,90 @@ def _upload_key(upload_id: str) -> str:
     return f"phd:upload:{upload_id}"
 
 
+def _upload_chunks_key(upload_id: str) -> str:
+    return f"phd:upload_chunks:{upload_id}"
+
+
+def _upload_staging_root() -> str:
+    return os.getenv("PHD_UPLOAD_TMP_DIR") or os.path.join(
+        os.getenv("PHD_DOWNLOAD_TMP_DIR") or "/var/tmp/phd-downloads",
+        "uploads",
+    )
+
+
+def _is_inside_dir(root_dir: str, path: str) -> bool:
+    try:
+        root_abs = os.path.abspath(root_dir)
+        path_abs = os.path.abspath(path)
+        return os.path.commonpath([root_abs, path_abs]) == root_abs
+    except ValueError:
+        return False
+
+
+def _is_valid_staging_dir(staging_dir: str) -> bool:
+    staging_root = _upload_staging_root()
+    if os.path.abspath(staging_dir) in {os.path.abspath(staging_root), os.path.abspath(TASKS_ROOT)}:
+        return False
+    return _is_inside_dir(staging_root, staging_dir) or _is_inside_dir(TASKS_ROOT, staging_dir)
+
+
+def _write_chunk_at(path: str, offset: int, data: bytes) -> None:
+    flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(path, flags, 0o644)
+    try:
+        view = memoryview(data)
+        if hasattr(os, "pwrite"):
+            written = 0
+            while written < len(view):
+                n = os.pwrite(fd, view[written:], offset + written)
+                if n <= 0:
+                    raise OSError("Short pwrite while saving upload chunk")
+                written += n
+        else:
+            with _win_write_lock:
+                os.lseek(fd, offset, os.SEEK_SET)
+                written = 0
+                while written < len(view):
+                    n = os.write(fd, view[written:])
+                    if n <= 0:
+                        raise OSError("Short write while saving upload chunk")
+                    written += n
+    finally:
+        os.close(fd)
+
+
+def _sum_contiguous_chunks(chunks_map: dict, total_size: int) -> tuple[bool, int]:
+    ranges: list[tuple[int, int]] = []
+    for raw_offset, raw_len in (chunks_map or {}).items():
+        try:
+            off_s = raw_offset.decode("utf-8") if isinstance(raw_offset, (bytes, bytearray)) else str(raw_offset)
+            len_s = raw_len.decode("utf-8") if isinstance(raw_len, (bytes, bytearray)) else str(raw_len)
+            off = int(off_s)
+            length = int(len_s)
+        except (TypeError, ValueError):
+            return False, 0
+        if off < 0 or length <= 0 or off + length > total_size:
+            return False, 0
+        ranges.append((off, off + length))
+    if not ranges:
+        return False, 0
+    ranges.sort()
+    total_unique = 0
+    merged_start, merged_end = ranges[0]
+    for start, end in ranges[1:]:
+        if start <= merged_end:
+            if end > merged_end:
+                merged_end = end
+        else:
+            total_unique += merged_end - merged_start
+            merged_start, merged_end = start, end
+    total_unique += merged_end - merged_start
+    is_complete = (ranges[0][0] == 0 and merged_end == total_size and total_unique == total_size)
+    return is_complete, total_unique
+
+
 @app.route("/upload/init", methods=["POST"])
 def upload_init():
     client = abuse_guard.client_ip(request)
@@ -555,11 +658,26 @@ def upload_init():
         handle.write("active")
     filename = normalize_filename(raw_name, content_type)
     file_path = os.path.join(task_dir(upload_id), filename)
+    staging_dir = os.path.join(_upload_staging_root(), upload_id)
+    try:
+        os.makedirs(staging_dir, exist_ok=True)
+        staging_path = os.path.join(staging_dir, filename)
+        with open(staging_path, "wb"):
+            pass
+    except OSError as exc:
+        log_event("upload", f"local staging unavailable upload_id={upload_id}, falling back to shared storage: {exc}")
+        staging_dir = task_dir(upload_id)
+        staging_path = file_path
+        with open(staging_path, "wb"):
+            pass
     meta = {
         "upload_id": upload_id,
         "client": client,
         "filename": filename,
         "file_path": file_path,
+        "staging_dir": staging_dir,
+        "staging_path": staging_path,
+        "chunk_size": UPLOAD_CHUNK_BYTES,
         "content_type": content_type,
         "size": size,
         "received": 0,
@@ -574,9 +692,14 @@ def upload_init():
         "server_only": server_only,
         "publish_to_telegram": publish_to_telegram,
     }
+    store.redis.delete(_upload_chunks_key(upload_id))
     store.redis.set(_upload_key(upload_id), json.dumps(meta, ensure_ascii=False), ex=UPLOAD_SESSION_TTL_SECONDS)
-    log_event("upload", f"init upload_id={upload_id} filename={filename} size={size} client={client}")
-    return jsonify({"upload_id": upload_id, "chunk_size": UPLOAD_CHUNK_BYTES})
+    log_event("upload", f"init upload_id={upload_id} filename={filename} size={size} client={client} staging={staging_dir}")
+    return jsonify({
+        "upload_id": upload_id,
+        "chunk_size": UPLOAD_CHUNK_BYTES,
+        "concurrency": UPLOAD_CONCURRENCY,
+    })
 
 
 @app.route("/upload/chunk/<upload_id>", methods=["POST"])
@@ -592,35 +715,40 @@ def upload_chunk(upload_id: str):
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid chunk offset"}), 400
     data = request.get_data(cache=False)
-    if len(data) > UPLOAD_CHUNK_BYTES + 1024:
+    if len(data) <= 0:
+        return jsonify({"error": "Empty chunk"}), 400
+    max_chunk = int(meta.get("chunk_size") or UPLOAD_CHUNK_BYTES)
+    if len(data) > max_chunk + 1024:
         return jsonify({"error": "Chunk is too large"}), 413
-    if offset < 0 or offset + len(data) > int(meta["size"]):
+    total_size = int(meta["size"])
+    if offset < 0 or offset + len(data) > total_size:
         return jsonify({"error": "Chunk exceeds declared file size"}), 400
-    file_path = str(meta["file_path"])
-    if not is_inside_task(upload_id, file_path):
+    staging_path = str(meta.get("staging_path") or meta["file_path"])
+    staging_dir = str(meta.get("staging_dir") or task_dir(upload_id))
+    if not _is_valid_staging_dir(staging_dir) or not _is_inside_dir(staging_dir, staging_path):
         return jsonify({"error": "Invalid upload path"}), 400
 
-    received = int(meta.get("received", 0))
-    if offset < received and offset + len(data) <= received:
-        store.redis.set(_upload_key(upload_id), json.dumps(meta, ensure_ascii=False), ex=UPLOAD_SESSION_TTL_SECONDS)
-        return jsonify({"received": received})
-    if offset != received:
-        return jsonify({"error": "Unexpected chunk offset", "received": received}), 409
-
     try:
-        os.makedirs(os.path.dirname(file_path), exist_ok=True)
-        mode = "r+b" if (os.path.exists(file_path) and os.path.getsize(file_path) == offset) else "ab"
-        with open(file_path, mode) as handle:
-            if mode == "r+b":
-                handle.seek(offset)
-            handle.write(data)
+        os.makedirs(os.path.dirname(staging_path), exist_ok=True)
+        _write_chunk_at(staging_path, offset, data)
     except OSError as exc:
         log_event("upload", f"write error upload_id={upload_id}: {exc}")
         return jsonify({"error": "Failed to write chunk"}), 500
 
-    meta["received"] = offset + len(data)
-    store.redis.set(_upload_key(upload_id), json.dumps(meta, ensure_ascii=False), ex=UPLOAD_SESSION_TTL_SECONDS)
-    return jsonify({"received": meta["received"]})
+    chunks_key = _upload_chunks_key(upload_id)
+    store.redis.hset(chunks_key, str(offset), str(len(data)))
+    store.redis.expire(chunks_key, UPLOAD_SESSION_TTL_SECONDS)
+    store.redis.expire(_upload_key(upload_id), UPLOAD_SESSION_TTL_SECONDS)
+    vals = store.redis.hvals(chunks_key) or []
+    received = 0
+    for raw_val in vals:
+        try:
+            s = raw_val.decode("utf-8") if isinstance(raw_val, (bytes, bytearray)) else str(raw_val)
+            received += int(s)
+        except (TypeError, ValueError):
+            continue
+    received = min(total_size, received)
+    return jsonify({"received": received, "offset": offset, "length": len(data)})
 
 
 @app.route("/upload/complete/<upload_id>", methods=["POST"])
@@ -631,14 +759,52 @@ def upload_complete(upload_id: str):
     if not raw_meta:
         return jsonify({"error": "Upload session expired or not found"}), 404
     meta = json.loads(raw_meta)
+    total_size = int(meta["size"])
     file_path = str(meta["file_path"])
-    if not is_inside_task(upload_id, file_path) or not os.path.isfile(file_path):
+    staging_path = str(meta.get("staging_path") or file_path)
+    staging_dir = str(meta.get("staging_dir") or task_dir(upload_id))
+    if not is_inside_task(upload_id, file_path):
+        return jsonify({"error": "Invalid upload path"}), 400
+    if not _is_valid_staging_dir(staging_dir) or not _is_inside_dir(staging_dir, staging_path):
+        return jsonify({"error": "Invalid upload path"}), 400
+    if not os.path.isfile(staging_path):
         return jsonify({"error": "Uploaded file is missing"}), 400
-    actual_size = os.path.getsize(file_path)
-    if int(meta.get("received", 0)) != int(meta["size"]) or actual_size != int(meta["size"]):
-        return jsonify({"error": "Upload is incomplete", "received": actual_size, "expected": int(meta["size"])}), 400
+    actual_size = os.path.getsize(staging_path)
+    chunks_map = store.redis.hgetall(_upload_chunks_key(upload_id)) or {}
+    is_complete, unique_received = _sum_contiguous_chunks(chunks_map, total_size)
+    if not is_complete or actual_size != total_size:
+        return jsonify({
+            "error": "Upload is incomplete",
+            "received": unique_received,
+            "expected": total_size,
+        }), 400
 
-    store.redis.delete(_upload_key(upload_id))
+    if not store.redis.delete(_upload_key(upload_id)):
+        return jsonify({"error": "Upload already completed or expired"}), 409
+    store.redis.delete(_upload_chunks_key(upload_id))
+
+    if os.path.abspath(staging_path) != os.path.abspath(file_path):
+        t0 = time.monotonic()
+        part_path = file_path + ".part"
+        try:
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
+            with open(staging_path, "rb") as src, open(part_path, "wb") as dst:
+                shutil.copyfileobj(src, dst, 4 * 1024 * 1024)
+            os.replace(part_path, file_path)
+            elapsed = time.monotonic() - t0
+            log_event("upload", f"staged->shared upload_id={upload_id} size={actual_size} elapsed={elapsed:.2f}s")
+        except OSError as exc:
+            try:
+                if os.path.exists(part_path):
+                    os.remove(part_path)
+            except OSError:
+                pass
+            log_event("upload", f"copy to shared storage failed upload_id={upload_id}: {exc}")
+            return jsonify({"error": "Failed to store uploaded file"}), 500
+        finally:
+            if _is_inside_dir(_upload_staging_root(), staging_dir):
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
     task = {
         "status": "queued",
         "progress": 0,
@@ -704,7 +870,20 @@ def upload_complete(upload_id: str):
 def upload_abort(upload_id: str):
     if not is_valid_task_id(upload_id):
         return jsonify({"error": "Upload not found"}), 404
+    raw_meta = store.redis.get(_upload_key(upload_id))
+    staging_dir = os.path.join(_upload_staging_root(), upload_id)
+    if raw_meta:
+        try:
+            meta = json.loads(raw_meta)
+            candidate = str(meta.get("staging_dir") or "")
+            if candidate and _is_inside_dir(_upload_staging_root(), candidate):
+                staging_dir = candidate
+        except (TypeError, ValueError):
+            pass
     store.redis.delete(_upload_key(upload_id))
+    store.redis.delete(_upload_chunks_key(upload_id))
+    if _is_inside_dir(_upload_staging_root(), staging_dir):
+        shutil.rmtree(staging_dir, ignore_errors=True)
     if not store.get_task(upload_id):
         shutil.rmtree(task_dir(upload_id), ignore_errors=True)
     return jsonify({"success": True})
