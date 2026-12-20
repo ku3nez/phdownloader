@@ -13,7 +13,7 @@ TASK_FIELDS = {
     "status", "progress", "details", "current_status", "error", "download_type", "eta_minutes",
     "publish_to_telegram", "telegram_status", "telegram_error", "speakers", "speaker_suggestions",
     "speaker_names", "speaker_names_status", "server_only", "processing_mode", "playlist_title",
-    "chunk_summary", "total_duration", "worker_node",
+    "title", "source_name", "chunk_summary", "total_duration", "worker_node",
 }
 CHUNK_FIELDS = {
     "chunk_id", "index", "status", "progress", "offset", "duration", "title", "worker_node", "details",
@@ -87,6 +87,10 @@ def public_task(task, task_id):
     view = {key: task.get(key) for key in TASK_FIELDS if key in task}
     view["task_id"] = task_id
     view["worker_node"] = node_name(task.get("worker_node"))
+    if view.get("title"):
+        view["title"] = " ".join(str(view["title"]).split())[:200] or None
+    if view.get("source_name"):
+        view["source_name"] = os.path.basename(str(view["source_name"]))[:200] or None
     for key in ("current_status", "error", "telegram_error"):
         if view.get(key):
             lines = [clean_text(line, russian) for line in str(view[key]).splitlines()]

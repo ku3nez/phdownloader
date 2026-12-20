@@ -739,8 +739,25 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
                 return None
             return (downloaded - first_bytes) / elapsed
 
+    reported_meta = [False]
+
     def hook(d):
         if d['status'] == 'downloading':
+            if metadata_callback and not reported_meta[0]:
+                info_dict = d.get('info_dict') or {}
+                meta_title = info_dict.get('title')
+                meta_duration = info_dict.get('duration')
+                if meta_title or meta_duration is not None:
+                    reported_meta[0] = True
+                    payload = {}
+                    if meta_title:
+                        payload['title'] = meta_title
+                    if meta_duration is not None:
+                        payload['duration'] = meta_duration
+                    try:
+                        metadata_callback(payload)
+                    except Exception:
+                        pass
             if progress_callback:
                 # Extract details and strip ANSI codes
                 p_str = strip_ansi(d.get('_percent_str', '0%')).replace('%', '').strip()
@@ -984,6 +1001,11 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
             progress_callback({'type': 'status', 'msg': f"Threads post has {len(post['video_urls'])} videos; downloading the first one."})
         if progress_callback:
             progress_callback({'type': 'status', 'msg': f"[threads] {post['code']}: found video, title: {post['title']}"})
+        if metadata_callback and post.get('title'):
+            try:
+                metadata_callback({'title': post['title']})
+            except Exception:
+                pass
         url = post['video_urls'][0]
         literal_title = post['title'].replace('%', '%%')
         ydl_opts['outtmpl'] = ydl_opts['outtmpl'].replace('%(title)s', literal_title)
@@ -1000,6 +1022,11 @@ def download_media(url, output_path='downloads', quality='720', media_type='vide
         if found:
             if progress_callback:
                 progress_callback({'type': 'status', 'msg': f"[page] found the player's stream, title: {found['title']}"})
+            if metadata_callback and found.get('title'):
+                try:
+                    metadata_callback({'title': found['title']})
+                except Exception:
+                    pass
             url = found['url']
             literal_title = found['title'].replace('%', '%%').replace('/', '_')
             ydl_opts['outtmpl'] = ydl_opts['outtmpl'].replace('%(title)s', literal_title)

@@ -62,17 +62,49 @@
         .container {
             margin: auto;
             width: 100%;
-            max-width: 560px;
+            max-width: 520px;
             background-color: var(--surface);
             border: 1px solid var(--line);
-            border-radius: 24px;
-            padding: 40px 32px 32px;
+            border-radius: 22px;
+            padding: 28px 26px 24px;
             box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+            transition: max-width 0.2s ease;
+        }
+
+        .workspace {
+            display: block;
+        }
+
+        .tasks-pane {
+            display: none;
+            margin-top: 16px;
+            min-width: 0;
+        }
+
+        .container.has-tasks .tasks-pane {
+            display: block;
+        }
+
+        @media (min-width: 880px) {
+            .container.has-tasks {
+                max-width: 980px;
+            }
+
+            .container.has-tasks .workspace {
+                display: grid;
+                grid-template-columns: 390px minmax(0, 1fr);
+                gap: 22px;
+                align-items: start;
+            }
+
+            .container.has-tasks .tasks-pane {
+                margin-top: 0;
+            }
         }
 
         h1 {
-            margin: 0 0 32px;
-            font-size: 2.6rem;
+            margin: 0 0 18px;
+            font-size: 2rem;
             font-weight: 800;
             letter-spacing: -0.03em;
             line-height: 1.1;
@@ -80,7 +112,7 @@
             align-items: center;
             justify-content: center;
             flex-wrap: wrap;
-            gap: 10px;
+            gap: 8px;
             cursor: default;
         }
 
@@ -119,15 +151,15 @@
         /* ---- inputs ---- */
         input[type="text"] {
             width: 100%;
-            height: 54px;
-            padding: 0 18px;
-            margin-bottom: 16px;
+            height: 46px;
+            padding: 0 14px;
+            margin-bottom: 12px;
             border: 1px solid var(--line);
             border-radius: var(--radius);
             background-color: var(--bg);
             color: var(--text);
             font: inherit;
-            font-size: 16px;
+            font-size: 15px;
             outline: none;
             transition: border-color 0.15s, box-shadow 0.15s;
         }
@@ -180,7 +212,7 @@
         /* ---- settings rows: label left, control right ---- */
         .settings {
             text-align: left;
-            margin-bottom: 20px;
+            margin-bottom: 14px;
         }
 
         .field {
@@ -188,8 +220,8 @@
             align-items: center;
             justify-content: space-between;
             gap: 16px;
-            min-height: 46px;
-            margin-bottom: 6px;
+            min-height: 38px;
+            margin-bottom: 4px;
         }
 
         .field > label,
@@ -246,7 +278,7 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            min-height: 46px;
+            min-height: 40px;
             padding: 6px 10px;
             font-size: 14px;
             font-weight: 500;
@@ -288,9 +320,9 @@
 
         #downloadBtn {
             width: 100%;
-            min-height: 54px;
-            padding: 12px 20px;
-            font-size: 17px;
+            min-height: 46px;
+            padding: 10px 18px;
+            font-size: 16px;
             font-weight: 600;
             color: #000;
             background-color: var(--orange);
@@ -409,19 +441,37 @@
         /* ---- progress panel ---- */
         #status-area {
             display: none;
-            margin-top: 20px;
-            padding: 18px;
+            margin-top: 12px;
+            padding: 14px;
             background-color: var(--bg);
             border: 1px solid var(--line);
-            border-radius: 16px;
+            border-radius: 14px;
+        }
+
+        .detail-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        #detailTitle {
+            font-size: 13.5px;
+            font-weight: 600;
+            color: var(--text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            min-width: 0;
         }
 
         .progress-bar-container {
             width: 100%;
-            height: 10px;
+            height: 8px;
             background-color: var(--raised);
             border-radius: 5px;
-            margin-bottom: 10px;
+            margin-bottom: 8px;
             overflow: hidden;
         }
 
@@ -434,11 +484,11 @@
         }
 
         #details-row {
-            display: flex;
+            display: none;
             justify-content: space-between;
             gap: 12px;
-            margin-bottom: 10px;
-            font-size: 13px;
+            margin-bottom: 8px;
+            font-size: 12px;
             color: var(--muted);
             font-variant-numeric: tabular-nums;
         }
@@ -447,13 +497,13 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 12px;
-            margin-bottom: 12px;
+            gap: 10px;
+            margin-bottom: 6px;
             text-align: left;
         }
 
         #currentStatus {
-            font-size: 13.5px;
+            font-size: 13px;
             font-weight: 500;
             color: var(--orange);
             margin: 0;
@@ -461,11 +511,17 @@
         }
 
         #message {
-            font-size: 14px;
+            font-size: 13px;
             color: var(--text);
-            margin: 14px 0 0;
+            margin: 6px 0 0;
             overflow-wrap: anywhere;
             white-space: pre-line;
+        }
+
+        #techLogs {
+            margin-top: 8px;
+            padding-top: 8px;
+            border-top: 1px solid var(--line);
         }
 
         details summary {
@@ -473,7 +529,7 @@
             align-items: center;
             justify-content: space-between;
             gap: 10px;
-            font-size: 13px;
+            font-size: 12.5px;
             color: var(--muted);
             cursor: pointer;
             user-select: none;
@@ -497,14 +553,14 @@
 
         #log-container {
             margin-top: 8px;
-            padding: 10px 12px;
+            padding: 8px 10px;
             background-color: var(--surface);
             border: 1px solid var(--line);
             border-radius: 9px;
-            height: 132px;
+            max-height: 120px;
             overflow-y: auto;
             text-align: left;
-            font-size: 11.5px;
+            font-size: 11px;
             font-family: ui-monospace, 'Cascadia Mono', Consolas, Menlo, monospace;
             color: var(--muted);
         }
@@ -518,10 +574,13 @@
         /* Per-chunk progress for distributed transcription */
         #chunk-list {
             display: none;
-            margin: 4px 0 14px;
-            padding-top: 12px;
+            margin: 4px 0 10px;
+            padding-top: 10px;
+            padding-right: 4px;
             border-top: 1px solid var(--line);
             text-align: left;
+            max-height: 190px;
+            overflow-y: auto;
         }
 
         .chunk-head {
@@ -745,9 +804,9 @@
 
         /* Multi-task queue & recent history */
         #task-history {
-            margin-top: 18px;
+            margin-top: 0;
             padding: 14px;
-            border: 1px solid var(--border);
+            border: 1px solid var(--line);
             border-radius: 14px;
             background: rgba(255, 255, 255, 0.02);
         }
@@ -766,20 +825,32 @@
         .th-list {
             display: flex;
             flex-direction: column;
-            gap: 8px;
+            gap: 7px;
+            max-height: 290px;
+            overflow-y: auto;
+            padding-right: 2px;
+        }
+
+        @keyframes th-flash {
+            0% { background: rgba(255, 153, 0, 0.24); }
+            100% { background: rgba(0, 0, 0, 0.25); }
         }
 
         .th-row {
             display: grid;
             grid-template-columns: 1fr auto;
-            gap: 8px 10px;
+            gap: 6px 10px;
             align-items: center;
-            padding: 9px 11px;
-            border: 1px solid var(--border);
+            padding: 8px 10px;
+            border: 1px solid var(--line);
             border-radius: 10px;
             background: rgba(0, 0, 0, 0.25);
             cursor: pointer;
             transition: border-color 0.15s ease, background 0.15s ease;
+        }
+
+        .th-row.just-added {
+            animation: th-flash 0.9s ease;
         }
 
         .th-row:hover {
@@ -808,7 +879,7 @@
             display: flex;
             align-items: center;
             gap: 8px;
-            margin-top: 4px;
+            margin-top: 3px;
             font-size: 11px;
             color: var(--muted);
         }
@@ -874,7 +945,7 @@
             height: 28px;
             padding: 0 8px;
             border-radius: 8px;
-            border: 1px solid var(--border);
+            border: 1px solid var(--line);
             background: rgba(255, 255, 255, 0.05);
             color: #f3f3f3;
             font-size: 12px;
@@ -941,7 +1012,8 @@
             <span class="yt-part"><i class="yt-icon"></i>Video</span>
             <span class="ph-part">Down<span class="ph-accent">loader</span></span>
         </h1>
-        <div>
+        <div class="workspace">
+        <div class="form-pane">
             <!-- Source selection tabs for AI Transcript -->
             <div id="input-tabs" style="display: none; gap: 4px;">
                 <button id="tab-url" type="button" class="tab-btn active" onclick="setInputSource('url')">URL</button>
@@ -1070,36 +1142,42 @@
             <p id="queueHint" class="hint" style="margin: 10px 0 0; text-align: center;"></p>
         </div>
 
-        <div id="status-area">
-            <div class="progress-bar-container">
-                <div class="progress-bar" id="progressBar"></div>
+        <div class="tasks-pane">
+            <div id="task-history" style="display: none;">
+                <div class="th-head">
+                    <span id="taskHistoryTitle">Tasks</span>
+                    <button id="clearHistoryBtn" type="button" class="ghost-btn" onclick="clearFinishedTasks()">Clear finished</button>
+                </div>
+                <div id="taskHistoryList" class="th-list"></div>
             </div>
-            <div id="details-row">
-                <span id="speedLabel">Speed: ---</span>
-                <span id="sizeLabel">Downloaded: ---</span>
-            </div>
-            <div id="chunk-list" aria-live="polite"></div>
-            <a id="zipLink" class="ghost-btn" href="#">Download all as ZIP</a>
-            <div class="status-row">
-                <p id="currentStatus">Ready</p>
-                <button id="cancelBtn" class="ghost-btn" onclick="cancelDownload()">Cancel</button>
-            </div>
-            <details>
-                <summary>
-                    <span id="logSummary">Technical logs</span>
-                    <button id="copyLogsBtn" type="button" class="ghost-btn" onclick="copyTechnicalLogs(event)">Copy logs</button>
-                </summary>
-                <div id="log-container"></div>
-            </details>
-            <p id="message">Initializing...</p>
-        </div>
 
-        <div id="task-history" style="display: none;">
-            <div class="th-head">
-                <span id="taskHistoryTitle">Tasks</span>
-                <button id="clearHistoryBtn" type="button" class="ghost-btn" onclick="clearFinishedTasks()">Clear finished</button>
+            <div id="status-area">
+                <div class="detail-head">
+                    <span id="detailTitle"></span>
+                    <button id="cancelBtn" class="ghost-btn" onclick="cancelDownload()">Cancel</button>
+                </div>
+                <div class="progress-bar-container">
+                    <div class="progress-bar" id="progressBar"></div>
+                </div>
+                <div id="details-row">
+                    <span id="speedLabel">Speed: ---</span>
+                    <span id="sizeLabel">Downloaded: ---</span>
+                </div>
+                <div class="status-row">
+                    <p id="currentStatus">Ready</p>
+                </div>
+                <p id="message"></p>
+                <div id="chunk-list" aria-live="polite"></div>
+                <a id="zipLink" class="ghost-btn" href="#">Download all as ZIP</a>
+                <details id="techLogs">
+                    <summary>
+                        <span id="logSummary">Technical logs</span>
+                        <button id="copyLogsBtn" type="button" class="ghost-btn" onclick="copyTechnicalLogs(event)">Copy logs</button>
+                    </summary>
+                    <div id="log-container"></div>
+                </details>
             </div>
-            <div id="taskHistoryList" class="th-list"></div>
+        </div>
         </div>
     </div>
 
@@ -1787,12 +1865,15 @@
                 clearBtn.textContent = isRussian ? 'Очистить завершённые' : 'Clear finished';
                 clearBtn.style.display = taskHistory.some(t => !isTaskActive(t)) ? 'inline-block' : 'none';
             }
+            const container = document.querySelector('.container');
             if (!taskHistory.length) {
                 box.style.display = 'none';
                 list.innerHTML = '';
+                if (container) container.classList.remove('has-tasks');
                 updateButtonText();
                 return;
             }
+            if (container) container.classList.add('has-tasks');
             list.innerHTML = taskHistory.map(entry => {
                 const isSelected = entry.id === selectedTaskId;
                 const progress = entry.status === 'completed'
@@ -1815,7 +1896,9 @@
                 } else {
                     actions.push(`<button type="button" class="th-btn" onclick="event.stopPropagation(); removeTaskFromHistory('${escapeHtml(entry.id)}')" title="${isRussian ? 'Убрать из списка' : 'Remove'}">×</button>`);
                 }
-                return `<div class="th-row${isSelected ? ' active' : ''}" onclick="selectTask('${escapeHtml(entry.id)}')">
+                const flashClass = entry._flash ? ' just-added' : '';
+                if (entry._flash) delete entry._flash;
+                return `<div class="th-row${isSelected ? ' active' : ''}${flashClass}" onclick="selectTask('${escapeHtml(entry.id)}')">
                     <div class="th-info">
                         <div class="th-title" title="${escapeHtml(entry.label)}">${escapeHtml(entry.label)}</div>
                         <div class="th-meta">
@@ -1885,6 +1968,14 @@
             statusArea.style.display = 'block';
             const oldPanel = document.getElementById('speaker-panel');
             if (oldPanel && oldPanel.dataset.task !== taskId) oldPanel.remove();
+            const techLogs = document.getElementById('techLogs');
+            if (techLogs) techLogs.open = false;
+            const entry = getHistoryEntry(taskId);
+            const detailTitle = document.getElementById('detailTitle');
+            if (detailTitle) {
+                detailTitle.textContent = entry ? entry.label : '';
+                detailTitle.title = entry ? entry.label : '';
+            }
             renderTaskHistory();
             const cached = taskCache.get(taskId);
             if (cached) {
@@ -1893,12 +1984,13 @@
                 const progressBar = document.getElementById('progressBar');
                 progressBar.style.width = '0%';
                 progressBar.style.backgroundColor = '#ff9900';
-                document.getElementById('speedLabel').style.display = 'none';
-                document.getElementById('sizeLabel').style.display = 'none';
+                document.getElementById('details-row').style.display = 'none';
                 document.getElementById('zipLink').style.display = 'none';
                 renderChunks(null);
-                document.getElementById('message').textContent = isRussian ? 'Загрузка статуса...' : 'Loading status...';
-                document.getElementById('currentStatus').textContent = isRussian ? 'Ожидание ответа сервера...' : 'Waiting for server...';
+                const msgEl = document.getElementById('message');
+                msgEl.textContent = '';
+                msgEl.style.display = 'none';
+                document.getElementById('currentStatus').textContent = isRussian ? 'Загрузка статуса...' : 'Loading status...';
                 document.getElementById('log-container').innerHTML = '';
             }
             fetchAndUpdateTask(taskId);
@@ -1961,7 +2053,8 @@
                     entry.telegram_status = data.telegram_status || entry.telegram_status;
                     entry.speaker_names_status = data.speaker_names_status || null;
                     entry.has_speakers = Array.isArray(data.speakers) && data.speakers.length > 0;
-                    if (data.playlist_title) entry.label = String(data.playlist_title).slice(0, 80);
+                    const serverTitle = data.title || data.playlist_title || data.source_name || '';
+                    if (serverTitle) entry.label = String(serverTitle).trim().slice(0, 80);
                     saveTaskHistory();
                     renderTaskHistory();
                 }
@@ -1991,10 +2084,23 @@
         function renderSelectedTask(taskId, data) {
             const progressBar = document.getElementById('progressBar');
             const message = document.getElementById('message');
+            const detailsRow = document.getElementById('details-row');
             const speedLabel = document.getElementById('speedLabel');
             const sizeLabel = document.getElementById('sizeLabel');
             const cancelBtn = document.getElementById('cancelBtn');
+            const detailTitle = document.getElementById('detailTitle');
+            const entry = getHistoryEntry(taskId);
             const hasSpeakers = Array.isArray(data.speakers) && data.speakers.length > 0;
+            const setMessage = (text) => {
+                message.textContent = text || '';
+                message.style.display = text ? 'block' : 'none';
+            };
+
+            if (detailTitle) {
+                const titleText = data.title || data.playlist_title || data.source_name || (entry ? entry.label : '');
+                detailTitle.textContent = titleText;
+                detailTitle.title = titleText;
+            }
 
             if (!hasSpeakers) {
                 const oldPanel = document.getElementById('speaker-panel');
@@ -2028,76 +2134,62 @@
             if (data.status === 'queued' || data.status === 'processing') {
                 progressBar.style.backgroundColor = '#ff9900';
                 progressBar.style.width = (data.status === 'queued' ? 0 : (Number(data.progress) || 0)) + '%';
-                cancelBtn.style.display = 'block';
-                if (data.status === 'queued') {
-                    message.textContent = isRussian ? 'В очереди...' : 'Queued...';
-                } else if (data.processing_mode === 'batch') {
-                    message.textContent = isRussian
-                        ? `Скачивание плейлиста... ${Math.round(data.progress)}%`
-                        : `Downloading playlist... ${Math.round(data.progress)}%`;
-                } else if (data.download_type === 'transcript') {
-                    message.textContent = isRussian
-                        ? `Распознавание текста... ${Math.round(data.progress)}%`
-                        : `Transcribing text... ${Math.round(data.progress)}%`;
-                } else {
-                    message.textContent = isRussian
-                        ? `Загрузка... ${Math.round(data.progress)}%`
-                        : `Downloading... ${Math.round(data.progress)}%`;
+                cancelBtn.style.display = 'inline-block';
+                let msgText = '';
+                if (data.status === 'processing' && data.eta_minutes && data.download_type === 'transcript') {
+                    msgText = isRussian
+                        ? `Осталось примерно: ${data.eta_minutes} мин.`
+                        : `Est. time left: ${data.eta_minutes} min.`;
+                } else if (data.status === 'processing' && data.processing_mode === 'batch') {
+                    msgText = isRussian
+                        ? `Скачивание плейлиста: ${Math.round(data.progress)}%`
+                        : `Playlist progress: ${Math.round(data.progress)}%`;
                 }
+                setMessage(msgText);
 
                 if (data.status === 'processing' && data.processing_mode !== 'batch' && data.details && Object.keys(data.details).length > 0) {
-                    speedLabel.textContent = `Speed: ${data.details.speed}`;
-                    sizeLabel.textContent = `Downloaded: ${data.details.downloaded} / ${data.details.total}`;
-                    speedLabel.style.display = 'inline';
-                    sizeLabel.style.display = 'inline';
+                    speedLabel.textContent = `${data.details.speed}`;
+                    sizeLabel.textContent = `${data.details.downloaded} / ${data.details.total}`;
+                    detailsRow.style.display = 'flex';
                 } else {
-                    speedLabel.style.display = 'none';
-                    sizeLabel.style.display = 'none';
-                }
-
-                if (data.status === 'processing' && data.eta_minutes && data.download_type === 'transcript') {
-                    const etaText = isRussian ? `(Осталось примерно: ${data.eta_minutes} мин.)` : `(Est. time: ${data.eta_minutes} min.)`;
-                    const baseMsg = message.textContent.split(' (')[0];
-                    message.textContent = `${baseMsg} ${etaText}`;
+                    detailsRow.style.display = 'none';
                 }
             } else if (data.status === 'completed') {
-                speedLabel.style.display = 'none';
-                sizeLabel.style.display = 'none';
+                detailsRow.style.display = 'none';
                 if (data.publish_to_telegram && !['completed', 'failed', 'cancelled'].includes(data.telegram_status)) {
                     progressBar.style.backgroundColor = '#ff9900';
                     progressBar.style.width = '100%';
-                    cancelBtn.style.display = 'block';
-                    message.textContent = isRussian ? 'Отправка в Telegram...' : 'Sending to Telegram...';
+                    cancelBtn.style.display = 'inline-block';
+                    setMessage(isRussian ? 'Отправка в Telegram...' : 'Sending to Telegram...');
                     return;
                 }
                 cancelBtn.style.display = 'none';
                 progressBar.style.width = '100%';
-                progressBar.style.backgroundColor = data.telegram_status === 'failed' ? 'red' : '#ff9900';
+                progressBar.style.backgroundColor = data.telegram_status === 'failed' ? 'red' : 'var(--green)';
                 if (data.processing_mode === 'batch') {
                     const summary = data.chunk_summary || {};
-                    message.textContent = data.server_only
+                    setMessage(data.server_only
                         ? (isRussian ? `Готово: ${summary.completed} из ${summary.count} сохранено на сервере.` : `Done: ${summary.completed} of ${summary.count} saved on the server.`)
-                        : (isRussian ? `Готово: ${summary.completed} из ${summary.count}. Скачайте файлы по ссылкам или архивом.` : `Done: ${summary.completed} of ${summary.count}. Download the files from the links or as a ZIP.`);
+                        : (isRussian ? `Готово: ${summary.completed} из ${summary.count}. Скачайте файлы по ссылкам или архивом.` : `Done: ${summary.completed} of ${summary.count}. Download the files from the links or as a ZIP.`));
                 } else if (hasSpeakers) {
                     renderSpeakerPanel(taskId, data);
-                    message.textContent = isRussian
-                        ? 'Готово. Проверьте имена говорящих и скачайте текст.'
-                        : 'Done. Check the speaker names and download the transcript.';
+                    setMessage(isRussian
+                        ? 'Проверьте имена говорящих и скачайте текст.'
+                        : 'Check the speaker names and download the transcript.');
                 } else if (data.telegram_status === 'failed') {
-                    message.textContent = data.telegram_error || (isRussian ? 'Не удалось отправить в Telegram' : 'Telegram delivery failed');
+                    setMessage(data.telegram_error || (isRussian ? 'Не удалось отправить в Telegram' : 'Telegram delivery failed'));
                 } else if (data.publish_to_telegram) {
-                    message.textContent = isRussian ? 'Видео отправлено в Telegram.' : 'Video sent to Telegram.';
+                    setMessage(isRussian ? 'Видео отправлено в Telegram.' : 'Video sent to Telegram.');
                 } else {
-                    message.textContent = data.server_only
-                        ? (isRussian ? 'Готово! Файл сохранен на сервере.' : 'Done! File saved on server.')
-                        : (isRussian ? 'Готово! Можно скачать файл из списка задач ниже.' : 'Done! Download the file from the task list below.');
+                    setMessage(data.server_only
+                        ? (isRussian ? 'Файл сохранен на сервере.' : 'File saved on server.')
+                        : '');
                 }
             } else if (data.status === 'failed' || data.status === 'cancelled') {
-                speedLabel.style.display = 'none';
-                sizeLabel.style.display = 'none';
+                detailsRow.style.display = 'none';
                 cancelBtn.style.display = 'none';
-                progressBar.style.backgroundColor = data.status === 'cancelled' ? '#aaa' : 'red';
-                message.textContent = data.error || (isRussian ? 'Ошибка или отмена' : 'Error or Cancelled');
+                progressBar.style.backgroundColor = data.status === 'cancelled' ? '#777' : 'red';
+                setMessage(data.error || (isRussian ? 'Ошибка или отмена' : 'Error or Cancelled'));
             }
         }
 
@@ -2124,6 +2216,7 @@
                         const message = document.getElementById('message');
                         progressBar.style.width = percent + '%';
                         const prefix = progressLabel ? `${progressLabel}: ` : '';
+                        message.style.display = 'block';
                         message.textContent = isRussian
                             ? `${prefix}Загрузка файла на сервер... ${Math.round(percent)}%`
                             : `${prefix}Uploading file to server... ${Math.round(percent)}%`;
@@ -2190,15 +2283,17 @@
             }
 
             btn.disabled = true;
+            document.querySelector('.container')?.classList.add('has-tasks');
             statusArea.style.display = 'block';
             progressBar.style.width = '0%';
             progressBar.style.backgroundColor = '#ff9900';
+            message.style.display = 'block';
+            message.style.color = '';
             message.textContent = isRussian ? 'Инициализация...' : 'Initializing...';
-            speedLabel.textContent = 'Speed: ---';
-            sizeLabel.textContent = 'Downloaded: ---';
+            document.getElementById('details-row').style.display = 'none';
             renderChunks(null);
             document.getElementById('zipLink').style.display = 'none';
-            logContainer.innerHTML = `<div>${isRussian ? 'Ожидание ответа сервера...' : 'Waiting for server...'}</div>`;
+            logContainer.innerHTML = '';
 
             try {
                 const quality = document.getElementById('qualitySelect').value;
@@ -2223,6 +2318,7 @@
                     : 'The downloaded video will be sent to Telegram. Continue?')) {
                     btn.disabled = false;
                     statusArea.style.display = 'none';
+                    if (!taskHistory.length) document.querySelector('.container')?.classList.remove('has-tasks');
                     updateButtonText();
                     return;
                 }
@@ -2263,6 +2359,7 @@
                             has_speakers: false,
                             created_at: Date.now(),
                             auto_downloaded: false,
+                            _flash: true,
                         });
                     }
                     fileInput.value = '';
@@ -2298,6 +2395,7 @@
                     if (!response.ok) {
                         const data = await response.json();
                         if (response.status === 429 && data.busy) {
+                            message.style.display = 'block';
                             message.textContent = data.error;
                             message.style.color = "#ff9900";
                             btn.disabled = false;
@@ -2322,6 +2420,7 @@
                         has_speakers: false,
                         created_at: Date.now(),
                         auto_downloaded: false,
+                        _flash: true,
                     });
                     urlInput.value = '';
                     resetInspection();
@@ -2332,8 +2431,12 @@
                 updateButtonText();
                 if (lastTaskId) {
                     selectTask(lastTaskId);
+                    if (window.innerWidth < 880) {
+                        document.getElementById('task-history')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
                 }
             } catch (error) {
+                message.style.display = 'block';
                 message.textContent = (isRussian ? "Ошибка: " : "Error: ") + error.message;
                 btn.disabled = false;
                 updateButtonText();

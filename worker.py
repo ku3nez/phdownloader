@@ -977,9 +977,15 @@ def process_remote_media(task_id: str, url: str, quality: str = "720", download_
     log_event(task_id, f"process_remote_media worker_node={NODE_NAME} url={url} type={download_type} task_dir={task_dir}")
 
     def update_metadata(info: dict) -> None:
-        if "duration" in info:
-            store.update_task(task_id, total_duration=info["duration"])
-            log_event(task_id, f"source duration={info['duration']}s")
+        updates: dict[str, Any] = {}
+        if info.get("duration"):
+            updates["total_duration"] = info["duration"]
+        if info.get("title"):
+            updates["title"] = " ".join(str(info["title"]).split())[:200]
+        if updates:
+            store.update_task(task_id, **updates)
+        if "total_duration" in updates:
+            log_event(task_id, f"source duration={updates['total_duration']}s")
 
     try:
         url_guard.check_public_url(url)

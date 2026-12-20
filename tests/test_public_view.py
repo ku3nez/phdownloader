@@ -61,6 +61,18 @@ class PublicViewTests(unittest.TestCase):
         self.assertIn("geo restriction", view["error"])
         self.assertNotIn("--proxy", view["error"])
 
+    def test_exposes_sanitized_title_and_source_name(self):
+        task_id = "11111111-2222-3333-4444-555555555555"
+        task = {
+            "status": "processing",
+            "title": "  СВОЯК | Коваль\n| Дора  ",
+            "source_name": "/tmp/uploads/interview.mp3",
+            "logs": [],
+        }
+        view = public_view.public_task(task, task_id)
+        self.assertEqual(view["title"], "СВОЯК | Коваль | Дора")
+        self.assertEqual(view["source_name"], "interview.mp3")
+
 
 if __name__ == "__main__":
     unittest.main()
