@@ -35,8 +35,20 @@ install -d -m 755 /etc/phdownloader
 
 if [ "${REGENERATE:-0}" = "1" ] || [ ! -f "$TLS_DIR/ca.key" ] || [ ! -f "$TLS_DIR/ca.crt" ]; then
   openssl genrsa -out "$TLS_DIR/ca.key" 4096
+  cat >"$TLS_DIR/ca.cnf" <<'CNF'
+[req]
+distinguished_name=dn
+prompt=no
+[dn]
+CN=phdownloader-redis-ca
+[v3_ca]
+basicConstraints=critical,CA:TRUE
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+CNF
   openssl req -x509 -new -nodes -key "$TLS_DIR/ca.key" -sha256 -days 3650 \
-    -subj "/CN=phdownloader-redis-ca" -out "$TLS_DIR/ca.crt"
+    -config "$TLS_DIR/ca.cnf" -extensions v3_ca -out "$TLS_DIR/ca.crt"
+  rm -f "$TLS_DIR/ca.cnf"
   echo "Generated new Redis CA in $TLS_DIR"
 fi
 
@@ -44,9 +56,11 @@ if [ "${REGENERATE:-0}" = "1" ] || [ ! -f "$TLS_DIR/redis.key" ] || [ ! -f "$TLS
   openssl genrsa -out "$TLS_DIR/redis.key" 2048
   openssl req -new -key "$TLS_DIR/redis.key" -subj "/CN=${HUB_IP}" -out "$TLS_DIR/redis.csr"
   cat >"$TLS_DIR/redis.ext" <<EOF
-basicConstraints=CA:FALSE
-keyUsage=digitalSignature,keyEncipherment
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
+authorityKeyIdentifier=keyid,issuer
+subjectKeyIdentifier=hash
 subjectAltName=IP:${HUB_IP},IP:127.0.0.1,DNS:localhost,DNS:${HOSTNAME_SHORT}
 EOF
   openssl x509 -req -in "$TLS_DIR/redis.csr" -CA "$TLS_DIR/ca.crt" -CAkey "$TLS_DIR/ca.key" \
