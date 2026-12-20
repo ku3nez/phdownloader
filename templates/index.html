@@ -959,6 +959,40 @@
             color: var(--orange);
         }
 
+        #upload-box {
+            display: none;
+            margin-top: 12px;
+            padding: 10px 12px;
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            background: var(--bg);
+        }
+
+        .up-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 6px;
+        }
+
+        #uploadName {
+            flex: 1;
+            min-width: 0;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        #uploadStats {
+            font-size: 11.5px;
+            color: var(--orange);
+            font-variant-numeric: tabular-nums;
+            white-space: nowrap;
+        }
+
         @media (max-width: 520px) {
             body {
                 padding: 12px 10px;
@@ -1140,6 +1174,14 @@
             </div>
             <button id="downloadBtn" onclick="startDownload()">Download Video</button>
             <p id="queueHint" class="hint" style="margin: 10px 0 0; text-align: center;"></p>
+            <div id="upload-box" aria-live="polite">
+                <div class="up-head">
+                    <span id="uploadName"></span>
+                    <span id="uploadStats">0%</span>
+                    <button type="button" id="uploadCancelBtn" class="th-btn" onclick="cancelActiveUpload()" title="Cancel upload">✕</button>
+                </div>
+                <div class="th-bar"><div id="uploadProgressFill" class="th-fill"></div></div>
+            </div>
         </div>
 
         <div class="tasks-pane">
@@ -2203,6 +2245,136 @@
             }
         });
 
+        let activeUploadController = null;
+        let activeUploadId = null;
+
+        function setUploadBox(nameText, percent, statsText) {
+            const box = document.getElementById('upload-box');
+            const nameEl = document.getElementById('uploadName');
+            const statsEl = document.getElementById('uploadStats');
+            const fillEl = document.getElementById('uploadProgressFill');
+            if (!box) return;
+            if (nameText !== null && nameEl) {
+                nameEl.textContent = nameText;
+                nameEl.title = nameText;
+            }
+            if (statsEl) statsEl.textContent = statsText || `${Math.round(percent)}%`;
+            if (fillEl) fillEl.style.width = `${Math.min(100, Math.max(0, percent))}%`;
+            box.style.display = 'block';
+        }
+
+        function hideUploadBox() {
+            const box = document.getElementById('upload-box');
+            if (box) box.style.display = 'none';
+            const fillEl = document.getElementById('uploadProgressFill');
+            if (fillEl) fillEl.style.width = '0%';
+        }
+
+        async function cancelActiveUpload() {
+            const uploadId = activeUploadId;
+            if (activeUploadController) {
+                activeUploadController.abort();
+                activeUploadController = null;
+            }
+            activeUploadId = null;
+            hideUploadBox();
+            if (uploadId) {
+                fetch(`/upload/abort/${encodeURIComponent(uploadId)}`, { method: 'POST' }).catch(() => {});
+            }
+            const btn = document.getElementById('downloadBtn');
+            if (btn) btn.disabled = false;
+            updateButtonText();
+        }
+
+        async function uploadFileChunked(file, params, fileIndex, totalFiles) {
+            const prefix = totalFiles > 1 ? `[${fileIndex + 1}/${totalFiles}] ` : '';
+            const label = `${prefix}${file.name}`;
+            const controller = new AbortController();
+            activeUploadController = controller;
+            setUploadBox(label, 0, isRussian ? 'Подготовка...' : 'Preparing...');
+
+            const initRes = await fetch('/upload/init', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify({
+                    filename: file.name,
+                    content_type: file.type || '',
+                    size: file.size,
+                    ...params,
+                }),
+            });
+            const initData = await initRes.json().catch(() => ({}));
+            if (!initRes.ok) {
+                throw new Error(initData.error || `Upload init failed (${initRes.status})`);
+            }
+            const uploadId = initData.upload_id;
+            const chunkSize = Number(initData.chunk_size) || (4 * 1024 * 1024);
+            activeUploadId = uploadId;
+
+            let offset = 0;
+            const startedAt = performance.now();
+            while (offset < file.size) {
+                const slice = file.slice(offset, offset + chunkSize);
+                let sent = false;
+                let lastErr = null;
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                    try {
+                        const res = await fetch(`/upload/chunk/${encodeURIComponent(uploadId)}?offset=${offset}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/octet-stream' },
+                            body: slice,
+                            signal: controller.signal,
+                        });
+                        if (res.status === 409) {
+                            const conflict = await res.json().catch(() => ({}));
+                            if (typeof conflict.received === 'number') {
+                                offset = conflict.received;
+                                sent = true;
+                                break;
+                            }
+                        }
+                        if ([408, 502, 503, 504].includes(res.status) && attempt < 2) {
+                            await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                            continue;
+                        }
+                        const body = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                            throw new Error(body.error || `Chunk upload failed (${res.status})`);
+                        }
+                        offset = typeof body.received === 'number' ? body.received : Math.min(file.size, offset + slice.size);
+                        sent = true;
+                        break;
+                    } catch (err) {
+                        if (err && err.name === 'AbortError') throw err;
+                        lastErr = err;
+                        if (attempt < 2) {
+                            await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));
+                            continue;
+                        }
+                    }
+                }
+                if (!sent) throw lastErr || new Error('Chunk upload failed');
+                const pct = (offset / file.size) * 100;
+                const elapsedSec = Math.max(0.1, (performance.now() - startedAt) / 1000);
+                const mbps = (offset / (1024 * 1024)) / elapsedSec;
+                setUploadBox(label, pct, `${Math.round(pct)}% · ${mbps.toFixed(1)} MB/s`);
+            }
+
+            setUploadBox(label, 100, isRussian ? 'Запуск...' : 'Starting...');
+            const doneRes = await fetch(`/upload/complete/${encodeURIComponent(uploadId)}`, {
+                method: 'POST',
+                signal: controller.signal,
+            });
+            const doneData = await doneRes.json().catch(() => ({}));
+            if (!doneRes.ok) {
+                throw new Error(doneData.error || `Failed to finalize upload (${doneRes.status})`);
+            }
+            activeUploadId = null;
+            activeUploadController = null;
+            return doneData;
+        }
+
         function uploadAndStartTask(formData, progressLabel = '') {
             return new Promise((resolve, reject) => {
                 const xhr = new XMLHttpRequest();
@@ -2282,18 +2454,21 @@
                 }
             }
 
+            const isFileUpload = inputSource === 'file';
             btn.disabled = true;
-            document.querySelector('.container')?.classList.add('has-tasks');
-            statusArea.style.display = 'block';
-            progressBar.style.width = '0%';
-            progressBar.style.backgroundColor = '#ff9900';
-            message.style.display = 'block';
-            message.style.color = '';
-            message.textContent = isRussian ? 'Инициализация...' : 'Initializing...';
-            document.getElementById('details-row').style.display = 'none';
-            renderChunks(null);
-            document.getElementById('zipLink').style.display = 'none';
-            logContainer.innerHTML = '';
+            if (!isFileUpload) {
+                document.querySelector('.container')?.classList.add('has-tasks');
+                statusArea.style.display = 'block';
+                progressBar.style.width = '0%';
+                progressBar.style.backgroundColor = '#ff9900';
+                message.style.display = 'block';
+                message.style.color = '';
+                message.textContent = isRussian ? 'Инициализация...' : 'Initializing...';
+                document.getElementById('details-row').style.display = 'none';
+                renderChunks(null);
+                document.getElementById('zipLink').style.display = 'none';
+                logContainer.innerHTML = '';
+            }
 
             try {
                 const quality = document.getElementById('qualitySelect').value;
@@ -2317,7 +2492,7 @@
                     ? 'После скачивания видео будет отправлено в Telegram. Продолжить?'
                     : 'The downloaded video will be sent to Telegram. Continue?')) {
                     btn.disabled = false;
-                    statusArea.style.display = 'none';
+                    if (!isFileUpload) statusArea.style.display = 'none';
                     if (!taskHistory.length) document.querySelector('.container')?.classList.remove('has-tasks');
                     updateButtonText();
                     return;
@@ -2325,42 +2500,46 @@
 
                 let lastTaskId = null;
 
-                if (inputSource === 'file') {
+                if (isFileUpload) {
                     const fileInput = document.getElementById('fileInput');
                     const pickedFiles = Array.from(fileInput.files || []);
-                    for (let i = 0; i < pickedFiles.length; i += 1) {
-                        const pickedFile = pickedFiles[i];
-                        const formData = new FormData();
-                        formData.append('file', pickedFile);
-                        formData.append('download_type', format);
-                        formData.append('structured', structured);
-                        formData.append('model_size', modelSize);
-                        formData.append('language', language);
-                        formData.append('ui_language', isRussian ? 'ru' : 'en');
-                        formData.append('diarize', diarize);
-                        formData.append('num_speakers', speakerCountValue);
-                        formData.append('remarks', remarks);
-                        formData.append('server_only', saveOnServer);
-                        formData.append('publish_to_telegram', publishToTelegram);
-
-                        const progressLabel = pickedFiles.length > 1 ? `${i + 1}/${pickedFiles.length}` : '';
-                        const data = await uploadAndStartTask(formData, progressLabel);
-                        lastTaskId = data.task_id;
-                        upsertTaskHistory({
-                            id: lastTaskId,
-                            label: buildTaskLabel('', pickedFile, ''),
-                            download_type: format,
-                            status: 'queued',
-                            progress: 0,
-                            server_only: saveOnServer,
-                            processing_mode: null,
-                            publish_to_telegram: publishToTelegram,
-                            telegram_status: publishToTelegram ? 'requested' : 'not_requested',
-                            has_speakers: false,
-                            created_at: Date.now(),
-                            auto_downloaded: false,
-                            _flash: true,
-                        });
+                    const params = {
+                        download_type: format,
+                        structured: structured,
+                        model_size: modelSize,
+                        language: language,
+                        ui_language: isRussian ? 'ru' : 'en',
+                        diarize: diarize,
+                        num_speakers: speakerCountValue,
+                        remarks: remarks,
+                        server_only: saveOnServer,
+                        publish_to_telegram: publishToTelegram,
+                    };
+                    try {
+                        for (let i = 0; i < pickedFiles.length; i += 1) {
+                            const pickedFile = pickedFiles[i];
+                            const data = await uploadFileChunked(pickedFile, params, i, pickedFiles.length);
+                            lastTaskId = data.task_id;
+                            upsertTaskHistory({
+                                id: lastTaskId,
+                                label: buildTaskLabel('', pickedFile, ''),
+                                download_type: format,
+                                status: 'queued',
+                                progress: 0,
+                                server_only: saveOnServer,
+                                processing_mode: null,
+                                publish_to_telegram: publishToTelegram,
+                                telegram_status: publishToTelegram ? 'requested' : 'not_requested',
+                                has_speakers: false,
+                                created_at: Date.now(),
+                                auto_downloaded: false,
+                                _flash: true,
+                            });
+                        }
+                    } finally {
+                        activeUploadController = null;
+                        activeUploadId = null;
+                        hideUploadBox();
                     }
                     fileInput.value = '';
                     handleFileSelect(fileInput);
@@ -2436,8 +2615,18 @@
                     }
                 }
             } catch (error) {
-                message.style.display = 'block';
-                message.textContent = (isRussian ? "Ошибка: " : "Error: ") + error.message;
+                if (error && error.name === 'AbortError') {
+                    btn.disabled = false;
+                    updateButtonText();
+                    return;
+                }
+                if (isFileUpload) {
+                    const hint = document.getElementById('queueHint');
+                    if (hint) hint.textContent = (isRussian ? "Ошибка загрузки: " : "Upload error: ") + error.message;
+                } else {
+                    message.style.display = 'block';
+                    message.textContent = (isRussian ? "Ошибка: " : "Error: ") + error.message;
+                }
                 btn.disabled = false;
                 updateButtonText();
             }

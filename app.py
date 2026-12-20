@@ -59,6 +59,8 @@ url_guard.install([(_redis_target.hostname, _redis_target.port or 6379)])
 app = Flask(__name__)
 # Uploads larger than this are refused before they reach the disk.
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", 1024 ** 3))
+UPLOAD_CHUNK_BYTES = max(256 * 1024, int(os.getenv("UPLOAD_CHUNK_BYTES", 4 * 1024 * 1024)))
+UPLOAD_SESSION_TTL_SECONDS = 3600
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_BYTES
 app.secret_key = os.getenv("FLASK_SECRET_KEY") or os.urandom(32)
 store = TaskStore()
@@ -264,6 +266,9 @@ def run_cleanup_pass() -> None:
     for item in os.listdir(TASKS_ROOT):
         item_path = os.path.join(TASKS_ROOT, item)
         try:
+            if store.redis.exists(f"phd:upload:{item}"):
+                log_event("cleanup", f"skip active chunked upload upload_id={item}")
+                continue
             task = store.get_task(item)
             if task and expire_stuck_telegram_publication(item, task, now):
                 remove_active_marker(item)
@@ -323,11 +328,11 @@ cleanup_thread = threading.Thread(target=cleanup_downloads, daemon=True, name="s
 cleanup_thread.start()
 
 
-def normalize_uploaded_filename(file) -> str:
+def normalize_filename(raw_name: str, content_type: str | None = None) -> str:
     # Werkzeug's secure_filename transliterates non-ASCII characters to
     # underscores.  The filename is later used as the Telegram caption, so
     # preserve Unicode while rejecting path separators and control characters.
-    orig_filename = os.path.basename((file.filename or "").replace("\\", "/"))
+    orig_filename = os.path.basename((raw_name or "").replace("\\", "/"))
     orig_filename = unicodedata.normalize("NFKC", orig_filename)
     orig_filename = "".join("_" if ord(char) < 32 or char in '<>:"/\\|?*' else char for char in orig_filename)
     orig_filename = orig_filename.strip(". ")
@@ -353,16 +358,24 @@ def normalize_uploaded_filename(file) -> str:
     }
     if orig_filename.lower() in ["m4a", "mp3", "mp4", "wav", "ogg", "aac", "flac", "avi", "mkv", "mov"]:
         return "uploaded_file." + orig_filename.lower()
-    if file.content_type in mime_map:
-        return orig_filename + mime_map[file.content_type]
+    if content_type in mime_map:
+        return orig_filename + mime_map[content_type]
     return orig_filename
+
+
+def normalize_uploaded_filename(file) -> str:
+    return normalize_filename(file.filename or "", file.content_type)
+
+
+def is_video_filename_or_type(raw_name: str, content_type: str | None = None) -> bool:
+    extension = os.path.splitext(raw_name or "")[1].lower()
+    return bool(content_type and content_type.startswith("video/")) or extension in {".mp4", ".mov", ".mkv", ".avi", ".webm"}
 
 
 def is_uploaded_video_file(file) -> bool:
     if not file:
         return False
-    extension = os.path.splitext(file.filename or "")[1].lower()
-    return bool(file.content_type and file.content_type.startswith("video/")) or extension in {".mp4", ".mov", ".mkv", ".avi", ".webm"}
+    return is_video_filename_or_type(file.filename or "", file.content_type)
 
 
 @app.after_request
@@ -487,6 +500,214 @@ def index():
         enable_save_on_server=ENABLE_SAVE_ON_SERVER,
         default_quality=DEFAULT_VIDEO_QUALITY,
     )
+
+
+def _upload_key(upload_id: str) -> str:
+    return f"phd:upload:{upload_id}"
+
+
+@app.route("/upload/init", methods=["POST"])
+def upload_init():
+    client = abuse_guard.client_ip(request)
+    if abuse_guard.over_limit(store.redis, "start", client):
+        return jsonify({"error": "Слишком много запросов, попробуйте позже. / Too many requests, try again later."}), 429
+    if abuse_guard.active_tasks_exceeded(store.redis, client, store):
+        return jsonify({"error": "Слишком много активных задач одновременно, дождитесь завершения текущих. / Too many active tasks, please wait for current ones to finish."}), 429
+    payload = request.get_json(silent=True) or {}
+    raw_name = str(payload.get("filename") or "")
+    content_type = str(payload.get("content_type") or "") or None
+    try:
+        size = int(payload.get("size") or 0)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid file size"}), 400
+    if size <= 0:
+        return jsonify({"error": "Empty file"}), 400
+    if size > MAX_UPLOAD_BYTES:
+        gigabytes = MAX_UPLOAD_BYTES / 1024 ** 3
+        return jsonify({"error": f"Файл больше {gigabytes:g} ГБ. / The file is larger than {gigabytes:g} GB."}), 413
+
+    download_type = str(payload.get("download_type") or "transcript")
+    publish_to_telegram = bool(payload.get("publish_to_telegram", False))
+    is_video = is_video_filename_or_type(raw_name, content_type)
+    if publish_to_telegram and not (is_video and download_type == "video"):
+        return jsonify({"error": "Telegram publishing is available only for single videos"}), 400
+    if download_type != "transcript" and not publish_to_telegram:
+        return jsonify({"error": "Uploaded files are supported only for transcription or Telegram video publishing"}), 400
+
+    structured = bool(payload.get("structured", True))
+    model_size = normalize_whisper_model(payload.get("model_size", DEFAULT_WHISPER_MODEL))
+    language = normalize_language(payload.get("language", "auto"))
+    diarize = bool(payload.get("diarize", False)) and download_type == "transcript"
+    remarks = bool(payload.get("remarks", False)) and diarize
+    try:
+        num_speakers = int(payload.get("num_speakers")) if payload.get("num_speakers") not in (None, "") else None
+    except (TypeError, ValueError):
+        num_speakers = None
+    if num_speakers is not None and not 1 <= num_speakers <= 20:
+        num_speakers = None
+    ui_language = str(payload.get("ui_language") or "").lower()
+    is_russian = ui_language.startswith("ru") if ui_language else request.headers.get("Accept-Language", "").strip().lower().startswith("ru")
+    server_only = bool(payload.get("server_only", False)) or publish_to_telegram
+
+    upload_id = str(uuid.uuid4())
+    os.makedirs(task_dir(upload_id), exist_ok=True)
+    with open(os.path.join(task_dir(upload_id), ".active"), "w", encoding="utf-8") as handle:
+        handle.write("active")
+    filename = normalize_filename(raw_name, content_type)
+    file_path = os.path.join(task_dir(upload_id), filename)
+    meta = {
+        "upload_id": upload_id,
+        "client": client,
+        "filename": filename,
+        "file_path": file_path,
+        "content_type": content_type,
+        "size": size,
+        "received": 0,
+        "download_type": download_type,
+        "structured": structured,
+        "model_size": model_size,
+        "language": language,
+        "is_russian": is_russian,
+        "diarize": diarize,
+        "remarks": remarks,
+        "num_speakers": num_speakers,
+        "server_only": server_only,
+        "publish_to_telegram": publish_to_telegram,
+    }
+    store.redis.set(_upload_key(upload_id), json.dumps(meta, ensure_ascii=False), ex=UPLOAD_SESSION_TTL_SECONDS)
+    log_event("upload", f"init upload_id={upload_id} filename={filename} size={size} client={client}")
+    return jsonify({"upload_id": upload_id, "chunk_size": UPLOAD_CHUNK_BYTES})
+
+
+@app.route("/upload/chunk/<upload_id>", methods=["POST"])
+def upload_chunk(upload_id: str):
+    if not is_valid_task_id(upload_id):
+        return jsonify({"error": "Upload not found"}), 404
+    raw_meta = store.redis.get(_upload_key(upload_id))
+    if not raw_meta:
+        return jsonify({"error": "Upload session expired or not found"}), 404
+    meta = json.loads(raw_meta)
+    try:
+        offset = int(request.args.get("offset", -1))
+    except (TypeError, ValueError):
+        return jsonify({"error": "Invalid chunk offset"}), 400
+    data = request.get_data(cache=False)
+    if len(data) > UPLOAD_CHUNK_BYTES + 1024:
+        return jsonify({"error": "Chunk is too large"}), 413
+    if offset < 0 or offset + len(data) > int(meta["size"]):
+        return jsonify({"error": "Chunk exceeds declared file size"}), 400
+    file_path = str(meta["file_path"])
+    if not is_inside_task(upload_id, file_path):
+        return jsonify({"error": "Invalid upload path"}), 400
+
+    received = int(meta.get("received", 0))
+    if offset < received and offset + len(data) <= received:
+        store.redis.set(_upload_key(upload_id), json.dumps(meta, ensure_ascii=False), ex=UPLOAD_SESSION_TTL_SECONDS)
+        return jsonify({"received": received})
+    if offset != received:
+        return jsonify({"error": "Unexpected chunk offset", "received": received}), 409
+
+    try:
+        os.makedirs(os.path.dirname(file_path), exist_ok=True)
+        mode = "r+b" if (os.path.exists(file_path) and os.path.getsize(file_path) == offset) else "ab"
+        with open(file_path, mode) as handle:
+            if mode == "r+b":
+                handle.seek(offset)
+            handle.write(data)
+    except OSError as exc:
+        log_event("upload", f"write error upload_id={upload_id}: {exc}")
+        return jsonify({"error": "Failed to write chunk"}), 500
+
+    meta["received"] = offset + len(data)
+    store.redis.set(_upload_key(upload_id), json.dumps(meta, ensure_ascii=False), ex=UPLOAD_SESSION_TTL_SECONDS)
+    return jsonify({"received": meta["received"]})
+
+
+@app.route("/upload/complete/<upload_id>", methods=["POST"])
+def upload_complete(upload_id: str):
+    if not is_valid_task_id(upload_id):
+        return jsonify({"error": "Upload not found"}), 404
+    raw_meta = store.redis.get(_upload_key(upload_id))
+    if not raw_meta:
+        return jsonify({"error": "Upload session expired or not found"}), 404
+    meta = json.loads(raw_meta)
+    file_path = str(meta["file_path"])
+    if not is_inside_task(upload_id, file_path) or not os.path.isfile(file_path):
+        return jsonify({"error": "Uploaded file is missing"}), 400
+    actual_size = os.path.getsize(file_path)
+    if int(meta.get("received", 0)) != int(meta["size"]) or actual_size != int(meta["size"]):
+        return jsonify({"error": "Upload is incomplete", "received": actual_size, "expected": int(meta["size"])}), 400
+
+    store.redis.delete(_upload_key(upload_id))
+    task = {
+        "status": "queued",
+        "progress": 0,
+        "filename": None,
+        "source_name": meta["filename"],
+        "error": None,
+        "details": {},
+        "server_only": bool(meta["server_only"]),
+        "is_russian": bool(meta["is_russian"]),
+        "structured": bool(meta["structured"]),
+        "model_size": meta["model_size"],
+        "language": meta["language"],
+        "diarize": bool(meta["diarize"]),
+        "remarks": bool(meta["remarks"]),
+        "num_speakers": meta["num_speakers"],
+        "download_type": meta["download_type"],
+        "url": None,
+        "quality": DEFAULT_VIDEO_QUALITY,
+        "audio_language": None,
+        "worker_node": None,
+        "publish_to_telegram": bool(meta["publish_to_telegram"]),
+        "telegram_status": "requested" if meta["publish_to_telegram"] else "not_requested",
+    }
+    store.save_task(upload_id, task)
+    abuse_guard.register_active_task(store.redis, meta.get("client") or abuse_guard.client_ip(request), upload_id)
+    store.append_log(upload_id, f"[{upload_id}] Chunked upload completed filename={meta['filename']} size={actual_size} bytes")
+    try:
+        if meta["publish_to_telegram"]:
+            job = store.enqueue(
+                "worker.process_uploaded_video",
+                upload_id,
+                file_path,
+                queue_name=RQ_TELEGRAM_QUEUE_NAME,
+                server_only=True,
+            )
+        else:
+            job = store.enqueue(
+                "worker.process_uploaded_transcription",
+                upload_id,
+                file_path,
+                queue_name=RQ_TRANSCRIPT_QUEUE_NAME,
+                structured=bool(meta["structured"]),
+                model_size=meta["model_size"],
+                server_only=bool(meta["server_only"]),
+            )
+        store.update_task(upload_id, rq_job_id=job.id, queue_name=job.origin)
+        store.append_log(upload_id, f"[{upload_id}] Enqueued rq_job_id={job.id} queue={job.origin}")
+        return jsonify({"task_id": upload_id})
+    except Exception as exc:
+        log_event("upload", f"complete enqueue failed upload_id={upload_id}: {exc}")
+        try:
+            store.set_status(upload_id, "failed", error=f"Could not queue the task: {exc}",
+                             current_status="Task failed: the queue is unavailable.")
+            remove_active_marker(upload_id)
+        except Exception:
+            pass
+        message = ("Сервер очереди временно недоступен, попробуйте ещё раз через минуту."
+                   if meta.get("is_russian") else "The task queue is temporarily unavailable, please try again in a minute.")
+        return jsonify({"error": message}), 503
+
+
+@app.route("/upload/abort/<upload_id>", methods=["POST"])
+def upload_abort(upload_id: str):
+    if not is_valid_task_id(upload_id):
+        return jsonify({"error": "Upload not found"}), 404
+    store.redis.delete(_upload_key(upload_id))
+    if not store.get_task(upload_id):
+        shutil.rmtree(task_dir(upload_id), ignore_errors=True)
+    return jsonify({"success": True})
 
 
 @app.route("/start", methods=["POST"])
