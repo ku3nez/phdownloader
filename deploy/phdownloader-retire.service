@@ -1,0 +1,10 @@
+[Unit]
+Description=Leave the phdownloader cluster once this node's retire date has passed
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PHD_DIR=/opt/phdownloader
+ExecStart=/bin/bash /opt/phdownloader/deploy/phd-retire.sh run
+# Draining waits for running jobs to finish.
+TimeoutStartSec=1h

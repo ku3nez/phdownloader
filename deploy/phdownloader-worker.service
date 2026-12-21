@@ -8,9 +8,14 @@ Group=phdownloader
 WorkingDirectory=/opt/phdownloader
 EnvironmentFile=/opt/phdownloader/.env
 Environment=HF_HOME=/var/lib/phdownloader/hf
-ExecStart=/bin/bash -lc 'set -euo pipefail; workers=${RQ_WORKER_PROCESSES:-1}; queues=${RQ_WORKER_QUEUES:-phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube}; pids=""; i=1; while [ "$i" -le "$workers" ]; do /opt/phdownloader/venv/bin/rq worker $queues --url "${REDIS_URL:-redis://127.0.0.1:6379/7}" & pids="$pids $!"; i=$((i+1)); done; trap "kill $pids 2>/dev/null || true" TERM INT; wait -n $pids'
+ExecStart=/bin/bash -lc 'set -euo pipefail; workers=${RQ_WORKER_PROCESSES:-1}; queues=${RQ_WORKER_QUEUES:-phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube}; pids=""; i=1; while [ "$i" -le "$workers" ]; do /opt/phdownloader/venv/bin/rq worker $queues --url "${REDIS_URL:-redis://127.0.0.1:6379/7}" & pids="$pids $!"; i=$((i+1)); done; trap "kill -TERM $pids 2>/dev/null || true; wait $pids || true; exit 0" TERM INT; wait -n $pids'
 Restart=always
 RestartSec=3
+# Stop gracefully: only the wrapper gets SIGTERM and passes a single SIGTERM to
+# each rq worker (warm shutdown: the running job finishes, no new one starts),
+# then waits for all of them. A second signal would be a cold shutdown that
+# kills the job, which is what the default control-group kill did.
+KillMode=mixed
 # A recognition chunk loads a ~2 GB ASR model into a worker process. Keep a
 # runaway model inside this cgroup (the kernel kills the largest process here,
 # not the host's VPN or API) and make the kernel pick this unit first when the

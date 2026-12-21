@@ -12,6 +12,14 @@
 #    cannot reach cloud metadata, RFC1918 private networks, or unrelated
 #    localhost services.
 #
+# 3. Temporary nodes: an allow-list line may carry a retire date,
+#      57.131.195.41   retire=2027-01-10   # ovh-pl-01
+#    Once the date (00:00 UTC for a bare date) plus a grace window
+#    (PHD_FIREWALL_RETIRE_GRACE_SECONDS, default 3600) has passed, the address
+#    leaves the allow-list and its already established connections to these
+#    ports are dropped too (PHD_RETIRED). phd-firewall-refresh.timer re-runs
+#    this script, so the node leaves on time without anybody touching the cluster.
+#
 # Re-running is safe: chains are rebuilt and a single jump rule is installed.
 set -eu
 
@@ -51,8 +59,26 @@ TUNNEL_END=$((TUNNEL_BASE + 15))
 ALLOW_PRIVATE=$(env_value PHD_EGRESS_ALLOW_PRIVATE)
 
 CLUSTER_IPS=""
+RETIRED_IPS=""
+RETIRE_GRACE_SECONDS=${PHD_FIREWALL_RETIRE_GRACE_SECONDS:-3600}
+NOW=$(date -u +%s)
 if [ -r "$IPS_FILE" ]; then
-  CLUSTER_IPS=$(grep -vE '^[[:space:]]*(#|$)' "$IPS_FILE" | tr '\n' ' ')
+  while read -r ip rest || [ -n "$ip" ]; do
+    case "$ip" in ''|'#'*) continue ;; esac
+    retire=$(printf '%s\n' "${rest%%#*}" | tr -d '\r' | sed -n 's/.*retire=\([^[:space:]]*\).*/\1/p')
+    if [ -n "$retire" ]; then
+      if ts=$(date -u -d "$retire" +%s 2>/dev/null); then
+        if [ "$NOW" -ge $((ts + RETIRE_GRACE_SECONDS)) ]; then
+          RETIRED_IPS="$RETIRED_IPS $ip"
+          continue
+        fi
+      else
+        # Keep a live node reachable when its date is mistyped.
+        echo "phd-firewall: invalid retire date '$retire' for $ip, keeping it" >&2
+      fi
+    fi
+    CLUSTER_IPS="$CLUSTER_IPS $ip"
+  done <"$IPS_FILE"
 fi
 
 remove_jumps() {
@@ -146,6 +172,18 @@ if ! command -v iptables >/dev/null 2>&1; then
 fi
 
 apply_family iptables PHD_CLUSTER "127.0.0.1 172.16.0.0/12 $CLUSTER_IPS"
+
+# Retired nodes: drop every packet to the internal ports, not only new
+# connections, so a still-mounted GlusterFS client or a connected worker is cut.
+iptables -w 5 -N PHD_RETIRED 2>/dev/null || iptables -w 5 -F PHD_RETIRED
+for ip in $RETIRED_IPS; do
+  iptables -w 5 -A PHD_RETIRED -s "$ip" -j DROP
+done
+remove_jumps iptables INPUT PHD_RETIRED
+if [ -n "$RETIRED_IPS" ]; then
+  iptables -w 5 -I INPUT 1 -p tcp -m multiport --dports "$PORTS" -j PHD_RETIRED
+  echo "phd-firewall: retired (past their date):$RETIRED_IPS"
+fi
 
 # The components are IPv4-only; close the same ports on IPv6 as well so that a
 # future listener cannot bypass the allow-list.

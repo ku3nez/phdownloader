@@ -1,0 +1,8 @@
+[Unit]
+Description=Re-apply the phd allow-list firewall (drops nodes past their retire date)
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PHD_DIR=/opt/phdownloader
+ExecStart=/opt/phdownloader/deploy/phd-firewall.sh

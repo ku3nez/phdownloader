@@ -1,0 +1,11 @@
+[Unit]
+Description=Re-apply the phd allow-list firewall every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*:0/15
+Persistent=true
+Unit=phd-firewall-refresh.service
+
+[Install]
+WantedBy=timers.target

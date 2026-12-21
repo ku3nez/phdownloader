@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the phdownloader node retire date
+
+[Timer]
+OnBootSec=3min
+OnCalendar=*:0/15
+Persistent=true
+Unit=phdownloader-retire.service
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,10 @@
 # Public IPv4 addresses of the phd cluster nodes.
 # Only these (plus localhost and the Docker networks) may reach the internal
 # ports: Redis 6380, HTTP API 5008, GlusterFS 24007/24008/49152-60999.
+# Temporary nodes (paid, not renewed) carry "retire=YYYY-MM-DD" (00:00 UTC):
+# from that moment the node drains and leaves by itself (phd-retire.sh) and the
+# other nodes drop it from their firewall (phd-firewall.sh). See README
+# "Temporary nodes".
 81.88.23.239
 195.63.137.231
 195.250.124.79

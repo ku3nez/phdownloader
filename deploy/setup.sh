@@ -54,6 +54,12 @@ grep -qE '^RQ_WORKER_QUEUES=' "$ENV_FILE" || echo 'RQ_WORKER_QUEUES="phdownloade
 REDIS_URL_VALUE="$(env_value REDIS_URL)"
 APP_PORT="$(env_value PORT)"; APP_PORT="${APP_PORT:-5008}"
 
+# A node past its retire date (deploy/phd-cluster-ips "retire=", or
+# PHD_RETIRE_AT) has left the cluster; do not bring its services back.
+if PHD_DIR="$PROJECT_DIR" bash "$PROJECT_DIR/deploy/phd-retire.sh" expired 2>/dev/null; then
+  die "this node is past its retire date: $(PHD_DIR="$PROJECT_DIR" bash "$PROJECT_DIR/deploy/phd-retire.sh" status)"
+fi
+
 # Address part of the URL: "redis://auth@host:port/db".
 REDIS_ADDRESS="$(printf '%s' "$REDIS_URL_VALUE" | sed -E 's#^rediss?://##; s#/.*$##; s#^.*@##')"
 REDIS_HOST="${REDIS_ADDRESS%:*}"
@@ -193,10 +199,13 @@ fi
 if [ "$LOCAL_REDIS" = yes ]; then
   log "Redis"
   command -v redis-server >/dev/null 2>&1 || die "redis-server is not installed"
-  REDIS_BIND="$(env_value REDIS_BIND)"; REDIS_BIND="${REDIS_BIND:-127.0.0.1}"
-  install -d -m 750 -o redis -g redis /etc/redis
-  install -d -m 750 -o redis -g redis "$REDIS_DATA"
-  cat >"$REDIS_CONF" <<EOF
+  if [ -f "$REDIS_CONF" ] && grep -qE '^tls-port[[:space:]]+' "$REDIS_CONF"; then
+    echo "Keeping existing TLS Redis config ($REDIS_CONF)"
+  else
+    REDIS_BIND="$(env_value REDIS_BIND)"; REDIS_BIND="${REDIS_BIND:-127.0.0.1}"
+    install -d -m 750 -o redis -g redis /etc/redis
+    install -d -m 750 -o redis -g redis "$REDIS_DATA"
+    cat >"$REDIS_CONF" <<EOF
 # Managed by deploy/setup.sh — one Redis instance dedicated to phdownloader.
 bind ${REDIS_BIND}
 port ${REDIS_PORT}
@@ -207,8 +216,9 @@ requirepass ${REDIS_PASS}
 appendonly yes
 dir ${REDIS_DATA}
 EOF
-  chmod 640 "$REDIS_CONF"
-  chown root:redis "$REDIS_CONF"
+    chmod 640 "$REDIS_CONF"
+    chown root:redis "$REDIS_CONF"
+  fi
   # Selinux only lets redis bind ports labelled redis_port_t and write to its
   # own var_lib directory; register ours instead of disabling the policy.
   if [ "$(getenforce 2>/dev/null)" = "Enforcing" ] && command -v semanage >/dev/null 2>&1; then
@@ -314,11 +324,13 @@ for session_file in "$TELEGRAM_SESSION" "${TELEGRAM_SESSION}.session"; do
   fi
 done
 
-# Preserve cluster allow-list outside the git checkout.
+# Sync cluster allow-list outside the git checkout unless explicitly locked.
 install -d -m 755 /etc/phdownloader
-if [ ! -f /etc/phdownloader/cluster-ips ] && [ -f "$PROJECT_DIR/deploy/phd-cluster-ips" ]; then
-  install -m 644 "$PROJECT_DIR/deploy/phd-cluster-ips" /etc/phdownloader/cluster-ips
-  echo "Copied cluster allow-list to /etc/phdownloader/cluster-ips"
+if [ -f "$PROJECT_DIR/deploy/phd-cluster-ips" ] && [ "${PHD_KEEP_LOCAL_CLUSTER_IPS:-0}" != "1" ]; then
+  if [ ! -f /etc/phdownloader/cluster-ips ] || ! cmp -s "$PROJECT_DIR/deploy/phd-cluster-ips" /etc/phdownloader/cluster-ips; then
+    install -m 644 "$PROJECT_DIR/deploy/phd-cluster-ips" /etc/phdownloader/cluster-ips
+    echo "Synced cluster allow-list to /etc/phdownloader/cluster-ips"
+  fi
 fi
 
 RW_PATHS="-/var/lib/phdownloader -${TMP_DOWNLOAD_DIR} -${STORAGE_DIR} -${PROJECT_DIR}"
@@ -422,10 +434,26 @@ fi
 log "Allow-list firewall"
 install -m 755 "$PROJECT_DIR/deploy/phd-firewall.sh" /usr/local/sbin/phd-firewall.sh
 install_unit phd-firewall.service
+for unit in phd-firewall-refresh.service phd-firewall-refresh.timer; do
+  install_unit "$unit"
+done
 systemctl daemon-reload
 systemctl enable phd-firewall.service
 systemctl restart phd-firewall.service \
   || echo "Warning: the allow-list firewall did not apply; check iptables"
+# Re-applies the allow-list so nodes past their retire date drop out on time.
+systemctl enable --now phd-firewall-refresh.timer
+
+# ---------------------------------------------------------------------------
+# 5d. Retire date (temporary nodes leave the cluster by themselves)
+# ---------------------------------------------------------------------------
+log "Retire date"
+for unit in phdownloader-retire.service phdownloader-retire.timer; do
+  install_unit "$unit"
+done
+systemctl daemon-reload
+systemctl enable --now phdownloader-retire.timer
+PHD_DIR="$PROJECT_DIR" bash "$PROJECT_DIR/deploy/phd-retire.sh" status || true
 
 if [ "$ROLE" = worker ]; then
   systemctl disable --now phdownloader-api 2>/dev/null || true

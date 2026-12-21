@@ -183,7 +183,8 @@ API (the API unit is installed but left disabled). What it sets up:
 | API (gunicorn, 2 processes × 8 threads) | `phdownloader-api.service`, port `PORT` (5008) |
 | RQ worker | `phdownloader-worker.service`, queues from `RQ_WORKER_QUEUES`, process count from `RQ_WORKER_PROCESSES` |
 | YouTube exits | `phdownloader-yt-tunnel.service` (one SOCKS tunnel per `YT_TUNNEL_PEERS` entry), `phdownloader-yt-tunnel-health.timer` (probes each exit every 10 min) |
-| Cluster allow-list | `phd-firewall.service` — Redis `6380`, API `5008` and GlusterFS `24007/24008/49152-60999` accept only `127.0.0.1`, Docker networks and the nodes in `deploy/phd-cluster-ips` |
+| Cluster allow-list | `phd-firewall.service` — Redis `6380`, API `5008` and GlusterFS `24007/24008/49152-60999` accept only `127.0.0.1`, Docker networks and the nodes in `deploy/phd-cluster-ips`; `phd-firewall-refresh.timer` re-applies it every 15 min so nodes past their retire date drop out |
+| Retire date | `phdownloader-retire.timer` (every 15 min) — a temporary node drains and leaves the cluster on its date, see "Temporary nodes" |
 | Redis (single node) | `phdownloader-redis.service`, `/etc/redis/phdownloader.conf`, data in `/var/lib/redis-phdownloader` |
 | yt-dlp nightly update | `phdownloader-ytdlp-update.timer` (daily) |
 | ASR model and package updates | `phdownloader-updates-check.timer` (daily on the API node). `scripts/check_updates.py` compares installed packages and the Hugging Face revisions of the loaded models with upstream and posts the differences to the Telegram chat once. |
@@ -238,6 +239,38 @@ sudo systemctl restart phdownloader-api phdownloader-worker
 
 Check every node with `curl -s http://<node>:5008/health`; a node whose storage is not
 mounted reports `503` and should be taken out of rotation.
+
+### Temporary nodes (retire date)
+
+A server that is already paid for but will not be renewed can work until its
+term ends and then leave by itself. Its date is written once, next to its address
+in `deploy/phd-cluster-ips` (or `/etc/phdownloader/cluster-ips` where that copy
+exists):
+
+```text
+57.131.195.41   retire=2027-01-10   # ovh-pl-01, paid until 2027-01-11
+```
+
+A bare date means 00:00 UTC of that day, so put the day before the provider
+switches the server off. `PHD_RETIRE_AT` in a node's `.env` overrides its line.
+From that moment, without anybody logging in:
+
+* on the node itself `phdownloader-retire.timer` runs `deploy/phd-retire.sh run`:
+  the workers get a warm shutdown (running jobs finish, no new ones are taken,
+  up to `PHD_RETIRE_DRAIN_TIMEOUT`, 45 min), the phdownloader units and timers are
+  disabled, the shared-storage line in `/etc/fstab` is commented out and the
+  volume is unmounted; `setup.sh` refuses to reinstall a retired node;
+* every other node's `phd-firewall-refresh.timer` drops the address from the
+  Redis/API/GlusterFS allow-list and cuts its established connections after a
+  1-hour grace window (`PHD_FIREWALL_RETIRE_GRACE_SECONDS=3600`) so the retiring
+  node finishes draining cleanly before being cut — and still drops out even if
+  it is unreachable or its timer did not run.
+
+`/opt/phdownloader/deploy/phd-retire.sh status` shows the date and the time left;
+`PHD_RETIRE_DRY_RUN=1 … run` prints what retirement would do. The date must be
+in the checkout of the temporary node and of every other node (`git pull`);
+`setup.sh` syncs `deploy/phd-cluster-ips` to `/etc/phdownloader/cluster-ips`
+unless `PHD_KEEP_LOCAL_CLUSTER_IPS=1`.
 
 ### YouTube egress (tunnels)
 
