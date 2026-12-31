@@ -154,6 +154,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `TELEGRAM_NOTIFY_CHAT_ID` | `me` (Saved Messages) | Where `scripts/check_updates.py` posts update reports. A numeric ID or `@username` sends them to that private chat instead; the publication channel is never used. |
 | `TELEGRAM_SESSION_PATH` | `/opt/phdownloader/telegram.session` | MTProto session file, never commit or share it. |
 | `TELEGRAM_AUTH_STATE_PATH` | `/opt/phdownloader/telegram-auth.json` | Temporary authorization state; it is deleted after successful login. |
+| `TELEGRAM_UPLOAD_CONNECTIONS` | `8` | Parallel MTProto connections used when uploading videos to Telegram (clamped to 1–16; lower if a non-Premium account hits `FLOOD_PREMIUM_WAIT`). |
 
 ### Telegram publication
 

@@ -6,6 +6,9 @@ the node consuming the dedicated Telegram RQ queue needs these settings.
 
 import asyncio
 from collections.abc import Callable
+import hashlib
+import importlib.util
+import inspect
 import json
 import math
 import os
@@ -18,6 +21,254 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
+
+_UPLOAD_PART_SIZE_BYTES = 512 * 1024
+_BIG_FILE_THRESHOLD_BYTES = 10 * 1024 * 1024
+_DEFAULT_UPLOAD_CONNECTIONS = 8
+_MAX_UPLOAD_CONNECTIONS = 16
+_PART_RETRY_ATTEMPTS = 5
+_MAX_FLOOD_WAIT_SLEEP_SECONDS = 120
+
+
+def upload_connections() -> int:
+    """Return the configured parallel MTProto upload connection count (1-16)."""
+    raw = os.getenv("TELEGRAM_UPLOAD_CONNECTIONS", "").strip()
+    if not raw:
+        return _DEFAULT_UPLOAD_CONNECTIONS
+    try:
+        value = int(raw)
+    except ValueError:
+        return _DEFAULT_UPLOAD_CONNECTIONS
+    return max(1, min(value, _MAX_UPLOAD_CONNECTIONS))
+
+
+def _has_cryptg() -> bool:
+    return importlib.util.find_spec("cryptg") is not None
+
+
+async def _sleep_interruptible(seconds: float, stop_event: asyncio.Event) -> None:
+    try:
+        await asyncio.wait_for(stop_event.wait(), timeout=max(0.0, seconds))
+    except asyncio.TimeoutError:
+        pass
+
+
+async def _open_upload_senders(client, count: int) -> list:
+    """Open `count` additional MTProto senders reusing the main DC auth key."""
+    from telethon.crypto import AuthKey
+    from telethon.network import MTProtoSender
+
+    session = getattr(client, "session", None)
+    dc_id = getattr(session, "dc_id", None)
+    ip = getattr(session, "server_address", None)
+    port = getattr(session, "port", None)
+    auth_key = getattr(session, "auth_key", None)
+    key_bytes = getattr(auth_key, "key", None)
+    if not dc_id or not ip or not port or not key_bytes:
+        return []
+
+    async def _connect_one():
+        sender = MTProtoSender(AuthKey(key_bytes), loggers=client._log)
+        try:
+            connection = client._connection(
+                ip,
+                port,
+                dc_id,
+                loggers=client._log,
+                proxy=client._proxy,
+            )
+            await sender.connect(connection)
+            return sender
+        except BaseException:
+            try:
+                await sender.disconnect()
+            except Exception:
+                pass
+            raise
+
+    results = await asyncio.gather(*(_connect_one() for _ in range(count)), return_exceptions=True)
+    senders = [item for item in results if not isinstance(item, BaseException)]
+    if len(senders) < 2:
+        await asyncio.gather(*(sender.disconnect() for sender in senders), return_exceptions=True)
+        return []
+    return senders
+
+
+async def _send_part_with_retries(client, sender, request, stop_event: asyncio.Event) -> None:
+    """Upload one part with retries for transient failures and FloodWait."""
+    from telethon import errors as telethon_errors
+
+    flood_wait_error = getattr(telethon_errors, "FloodWaitError", ())
+    transient_errors = tuple(
+        err
+        for err in (
+            getattr(telethon_errors, "ServerError", None),
+            getattr(telethon_errors, "TimedOutError", None),
+            ConnectionError,
+            OSError,
+        )
+        if isinstance(err, type) and issubclass(err, BaseException)
+    )
+
+    for attempt in range(1, _PART_RETRY_ATTEMPTS + 1):
+        if stop_event.is_set():
+            return
+        try:
+            result = await client._call(sender, request)
+            if result:
+                return
+            if attempt >= _PART_RETRY_ATTEMPTS:
+                raise RuntimeError("Telegram rejected uploaded file part")
+            await _sleep_interruptible(min(8.0, float(2 ** (attempt - 1))), stop_event)
+        except flood_wait_error as exc:
+            wait_seconds = float(getattr(exc, "seconds", 0) or 0)
+            if attempt >= _PART_RETRY_ATTEMPTS or wait_seconds > _MAX_FLOOD_WAIT_SLEEP_SECONDS:
+                raise
+            await _sleep_interruptible(wait_seconds + 1.0, stop_event)
+        except transient_errors:
+            if attempt >= _PART_RETRY_ATTEMPTS:
+                raise
+            await _sleep_interruptible(min(8.0, float(2 ** (attempt - 1))), stop_event)
+
+
+async def _upload_file_parallel(
+    client,
+    file_path: str,
+    progress_callback: Callable[[int, int], None] | None = None,
+    log_callback: Callable[[str], None] | None = None,
+    connections: int | None = None,
+):
+    """Upload a local file over multiple MTProto senders with single-sender fallback."""
+    from telethon.tl.functions.upload import SaveBigFilePartRequest, SaveFilePartRequest
+    from telethon.tl.types import InputFile, InputFileBig
+
+    file_size = os.path.getsize(file_path)
+    if file_size <= 0:
+        raise RuntimeError(f"Telegram publication file is empty: {file_path}")
+
+    part_size = _UPLOAD_PART_SIZE_BYTES
+    part_count = (file_size + part_size - 1) // part_size
+    requested = upload_connections() if connections is None else max(1, min(int(connections), _MAX_UPLOAD_CONNECTIONS))
+    worker_count = min(requested, part_count)
+    cryptg_label = "yes" if _has_cryptg() else "no"
+
+    def _emit_log(message: str) -> None:
+        if log_callback is not None:
+            log_callback(message)
+
+    async def _notify_progress(sent: int, total: int) -> None:
+        if progress_callback is None:
+            return
+        result = progress_callback(sent, total)
+        if inspect.isawaitable(result):
+            await result
+
+    if worker_count <= 1:
+        _emit_log(f"Telegram upload: single connection part_size={part_size // 1024}KiB cryptg={cryptg_label}")
+        await _notify_progress(0, file_size)
+        return await client.upload_file(
+            file_path,
+            part_size_kb=part_size // 1024,
+            progress_callback=progress_callback,
+        )
+
+    senders = await _open_upload_senders(client, worker_count)
+    if not senders:
+        _emit_log(
+            f"Telegram upload: fallback to single connection part_size={part_size // 1024}KiB cryptg={cryptg_label}"
+        )
+        await _notify_progress(0, file_size)
+        return await client.upload_file(
+            file_path,
+            part_size_kb=part_size // 1024,
+            progress_callback=progress_callback,
+        )
+
+    try:
+        _emit_log(
+            f"Telegram upload: parallel connections={len(senders)} part_size={part_size // 1024}KiB cryptg={cryptg_label}"
+        )
+        await _notify_progress(0, file_size)
+        file_id = int.from_bytes(os.urandom(8), "big", signed=True)
+        is_big = file_size > _BIG_FILE_THRESHOLD_BYTES
+        md5_hash = None if is_big else hashlib.md5()
+        queue: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=len(senders) * 2)
+        stop_event = asyncio.Event()
+        uploaded_bytes = 0
+
+        async def _producer() -> None:
+            with open(file_path, "rb") as handle:
+                part_index = 0
+                while not stop_event.is_set():
+                    chunk = await asyncio.to_thread(handle.read, part_size)
+                    if not chunk:
+                        break
+                    if md5_hash is not None:
+                        md5_hash.update(chunk)
+                    await queue.put((part_index, chunk))
+                    part_index += 1
+            if not stop_event.is_set():
+                for _ in senders:
+                    await queue.put(None)
+
+        async def _worker(sender) -> None:
+            nonlocal uploaded_bytes
+            while not stop_event.is_set():
+                item = await queue.get()
+                if item is None or stop_event.is_set():
+                    break
+                part_index, chunk = item
+                if is_big:
+                    request = SaveBigFilePartRequest(
+                        file_id=file_id,
+                        file_part=part_index,
+                        file_total_parts=part_count,
+                        bytes=chunk,
+                    )
+                else:
+                    request = SaveFilePartRequest(
+                        file_id=file_id,
+                        file_part=part_index,
+                        bytes=chunk,
+                    )
+                await _send_part_with_retries(client, sender, request, stop_event)
+                if stop_event.is_set():
+                    break
+                uploaded_bytes += len(chunk)
+                await _notify_progress(min(uploaded_bytes, file_size), file_size)
+
+        pending = {
+            asyncio.create_task(_producer()),
+            *(asyncio.create_task(_worker(sender)) for sender in senders),
+        }
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+            first_error: BaseException | None = None
+            for task in done:
+                if task.cancelled():
+                    continue
+                exc = task.exception()
+                if exc is not None and first_error is None:
+                    first_error = exc
+            if first_error is not None:
+                stop_event.set()
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+                raise first_error
+
+        file_name = os.path.basename(file_path)
+        if is_big:
+            return InputFileBig(id=file_id, parts=part_count, name=file_name)
+        return InputFile(
+            id=file_id,
+            parts=part_count,
+            name=file_name,
+            md5_checksum=md5_hash.hexdigest(),
+        )
+    finally:
+        await asyncio.gather(*(sender.disconnect() for sender in senders), return_exceptions=True)
 
 
 def _secure_session_file(session_path: str) -> None:
@@ -226,7 +477,11 @@ def build_video_thumbnail(file_path: str, seek_seconds: float) -> str | None:
     return None
 
 
-async def _publish_video_async(file_path: str, progress_callback: Callable[[int, int], None] | None = None) -> int:
+async def _publish_video_async(
+    file_path: str,
+    progress_callback: Callable[[int, int], None] | None = None,
+    log_callback: Callable[[str], None] | None = None,
+) -> int:
     from telethon import TelegramClient
     from telethon.tl.types import DocumentAttributeVideo
 
@@ -244,9 +499,17 @@ async def _publish_video_async(file_path: str, progress_callback: Callable[[int,
     try:
         if not await client.is_user_authorized():
             raise RuntimeError("Telegram account is not authorized; complete telegram_auth.py first")
+        uploaded_file = await _upload_file_parallel(
+            client,
+            file_path,
+            progress_callback=progress_callback,
+            log_callback=log_callback,
+        )
+        # Do not pass progress_callback here: the video is already uploaded, so
+        # Telethon would report the tiny thumbnail upload and overwrite progress.
         message = await client.send_file(
             target_chat_id,
-            file_path,
+            uploaded_file,
             caption=caption_for_file(file_path),
             mime_type="video/mp4",
             thumb=thumbnail_path,
@@ -260,7 +523,6 @@ async def _publish_video_async(file_path: str, progress_callback: Callable[[int,
             ],
             supports_streaming=True,
             force_document=False,
-            progress_callback=progress_callback,
         )
         return int(message.id)
     finally:
@@ -300,5 +562,15 @@ def send_message(text: str, chat_id: int | str | None = None) -> int:
     return asyncio.run(_send_text_async(text, chat_id))
 
 
-def publish_video(file_path: str, progress_callback: Callable[[int, int], None] | None = None) -> int:
-    return asyncio.run(_publish_video_async(file_path, progress_callback=progress_callback))
+def publish_video(
+    file_path: str,
+    progress_callback: Callable[[int, int], None] | None = None,
+    log_callback: Callable[[str], None] | None = None,
+) -> int:
+    return asyncio.run(
+        _publish_video_async(
+            file_path,
+            progress_callback=progress_callback,
+            log_callback=log_callback,
+        )
+    )

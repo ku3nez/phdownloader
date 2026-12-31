@@ -293,23 +293,27 @@ def publish_telegram_video(task_id: str, file_path: str) -> None:
         current_status="Подготовка видео для Telegram..." if is_russian else "Preparing video for Telegram...",
     )
     log_event(task_id, f"Telegram publication started worker_node={NODE_NAME} file={file_path}")
-    started_at = time.monotonic()
+    upload_started_at: float | None = None
     last_update = 0.0
     last_pct = -1
 
     def on_progress(sent_bytes: int, total_bytes: int) -> None:
-        nonlocal last_update, last_pct
+        nonlocal upload_started_at, last_update, last_pct
         if store.is_cancelled(task_id):
             raise _TelegramUploadCancelled()
         total = max(1, int(total_bytes or 0))
         sent = max(0, min(int(sent_bytes or 0), total))
-        pct = round((sent / total) * 100.0, 1)
         now = time.monotonic()
+        if upload_started_at is None:
+            upload_started_at = now
+            if sent <= 0:
+                return
+        pct = round((sent / total) * 100.0, 1)
         if sent < total and (now - last_update) < 0.8 and (int(pct) - last_pct) < 2:
             return
         last_update = now
         last_pct = int(pct)
-        elapsed = max(0.1, now - started_at)
+        elapsed = max(0.1, now - upload_started_at)
         sent_mb = sent / (1024 * 1024)
         total_mb = total / (1024 * 1024)
         speed_mb = sent_mb / elapsed
@@ -332,7 +336,11 @@ def publish_telegram_video(task_id: str, file_path: str) -> None:
     try:
         from telegram_sender import publish_video
 
-        message_id = publish_video(file_path, progress_callback=on_progress)
+        message_id = publish_video(
+            file_path,
+            progress_callback=on_progress,
+            log_callback=lambda msg: log_event(task_id, msg),
+        )
         store.update_task(
             task_id,
             telegram_status="completed",

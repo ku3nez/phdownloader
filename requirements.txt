@@ -17,3 +17,5 @@ redis
 rq
 gunicorn
 telethon
+# Native AES-IGE crypto for Telethon (major Telegram upload speedup).
+cryptg
