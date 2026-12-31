@@ -172,9 +172,10 @@ fi
 if [ -f "$PROJECT_DIR/requirements.txt" ]; then
   "$VENV_DIR/bin/pip" install -q -r "$PROJECT_DIR/requirements.txt"
 fi
-# GigaAM v4 / Multilingual v2 support shipped in onnx-asr 0.13.0; pin the
-# release so every node runs the same model registry and adapter API.
-"$VENV_DIR/bin/pip" install -q "onnx-asr[cpu,hub]==0.13.0"
+# Pin onnx-asr so every node runs the same model registry, adapter API, and
+# preprocessor names (0.14.0 fixes INT8 accuracy/speed and renames the
+# WeSpeaker Kaldi preset to kaldi_hamming).
+"$VENV_DIR/bin/pip" install -q "onnx-asr[cpu,hub]==0.14.0"
 "$VENV_DIR/bin/python" -c 'import onnx_asr, importlib.metadata as m; print("onnx-asr", m.version("onnx-asr"))'
 # YouTube breaks older extractors quickly; the nightly build carries fixes first.
 "$VENV_DIR/bin/pip" install -q -U --pre "yt-dlp[default,curl-cffi]"

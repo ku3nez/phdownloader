@@ -76,16 +76,25 @@ def speech_windows(spans):
     return windows
 
 
+def _wespeaker_preprocessor(kaldi_cls=None):
+    if kaldi_cls is None:
+        from onnx_asr.preprocessors.numpy_preprocessor import KaldiPreprocessorNumpy as kaldi_cls
+    try:
+        return kaldi_cls("kaldi_hamming")
+    except AssertionError:
+        # onnx-asr <= 0.13.0 named the same Hamming/full-band Kaldi preset "wespeaker".
+        return kaldi_cls("wespeaker")
+
+
 def _load_embedding_model(cpu_threads):
     import onnxruntime as rt
     from huggingface_hub import hf_hub_download
-    from onnx_asr.preprocessors.numpy_preprocessor import KaldiPreprocessorNumpy
 
     options = rt.SessionOptions()
     options.intra_op_num_threads = cpu_threads
     options.inter_op_num_threads = 1
     session = rt.InferenceSession(hf_hub_download(EMBEDDING_REPO, EMBEDDING_FILE), options, providers=["CPUExecutionProvider"])
-    return session, session.get_inputs()[0].name, KaldiPreprocessorNumpy("wespeaker")
+    return session, session.get_inputs()[0].name, _wespeaker_preprocessor()
 
 
 def compute_embeddings(audio, spans, cpu_threads=2, check_cancel=None, status=None):

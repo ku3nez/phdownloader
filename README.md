@@ -117,7 +117,7 @@ Configuration lives in `.env`, created from `.env.example` (the file is git-igno
 | `RQ_WORKER_PROCESSES` | `1` | Worker processes started by the systemd worker unit. |
 | `RQ_WORKER_QUEUES` | `phdownloader-default phdownloader-transcript phdownloader-pornhub phdownloader-youtube` | Queues consumed by the systemd worker unit. Add `phdownloader-telegram` only on the publishing node; drop queue names on nodes that must not take those jobs. Drop `phdownloader-transcript` on hosts that run the VPN or have less than about 5 GB of RAM: each recognition chunk loads a ~2 GB ASR model per worker process. |
 | `ASR_FAST_ENGINES` | `gigaam,parakeet` | Non-Whisper engines in use. Remove one (or set empty) to send its languages back to Whisper. |
-| `ASR_GIGAAM_MODEL` | `gigaam-v4-e2e-rnnt` | onnx-asr model used for Russian. GigaAM v4 support is not in a released onnx-asr yet, so `deploy/setup.sh` installs a pinned commit from GitHub. |
+| `ASR_GIGAAM_MODEL` | `gigaam-v4-e2e-rnnt` | onnx-asr model used for Russian. `deploy/setup.sh` installs a pinned PyPI release of `onnx-asr` (`0.14.0`) so every node uses the same model registry and adapter API. |
 | `ASR_PARAKEET_MODEL` | `nemo-parakeet-tdt-0.6b-v3` | onnx-asr model used for English and other Parakeet languages. |
 | `ASR_GIGAAM_QUANTIZATION` | unset | Set to `int8` to load quantized GigaAM weights (less memory, similar speed). |
 | `ASR_PARAKEET_QUANTIZATION` | `int8` | Parakeet weights; full precision (empty value) needs about 2.4 GB of RAM per process. |
